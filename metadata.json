@@ -1,0 +1,6 @@
+{
+  "name": "SMS Rwanda — POS & EBM National Commerce Platform",
+  "description": "Comprehensive Rwanda POS, EBM v2.1 fiscal compliance, encrypted inventory & financial ledger, RBAC authentication, and hash-chained audit reporting system in Kinyarwanda and English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

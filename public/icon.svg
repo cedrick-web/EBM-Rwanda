@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#047857"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" stroke="#34D399" stroke-opacity="0.35" stroke-width="8"/>
+  <!-- Receipt / EBM Fiscal Shield Mark -->
+  <path d="M148 112C148 98.7452 158.745 88 172 88H340C353.255 88 364 98.7452 364 112V398L332 374L300 398L268 374L244 398L212 374L180 398L148 374V112Z" fill="#FFFFFF"/>
+  <!-- EBM Verified Bar & Check -->
+  <rect x="192" y="144" width="128" height="24" rx="12" fill="#047857"/>
+  <rect x="192" y="192" width="92" height="20" rx="10" fill="#A7F3D0"/>
+  <rect x="192" y="232" width="76" height="20" rx="10" fill="#A7F3D0"/>
+  <!-- Emerald Check Badge -->
+  <circle cx="316" cy="288" r="44" fill="#047857"/>
+  <path d="M296 288L310 302L338 272" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

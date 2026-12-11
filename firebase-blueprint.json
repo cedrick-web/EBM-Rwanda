@@ -1,0 +1,534 @@
+{
+  "entities": {
+    "UserDoc": {
+      "title": "UserDoc",
+      "description": "Minimal user workspace pointer without PII",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activeBusinessId": { "type": "string", "maxLength": 128 },
+        "preferredLanguage": { "type": "string", "enum": ["rw", "en"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "UserPrivateDoc": {
+      "title": "UserPrivateDoc",
+      "description": "Strictly isolated PII for authenticated user",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "BusinessDoc": {
+      "title": "BusinessDoc",
+      "description": "Rwanda retail business tenant & EBM fiscal settings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "legalName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "tin": { "type": "string", "minLength": 9, "maxLength": 20, "pattern": "^[0-9A-Za-z\\-]+$" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "currencyCode": { "type": "string", "enum": ["RWF"] },
+        "timezone": { "type": "string", "enum": ["Africa/Kigali"] },
+        "taxMode": { "type": "string", "enum": ["inclusive", "exclusive"] },
+        "localLevyRate": { "type": "number" },
+        "ebmMode": { "type": "string", "enum": ["sandbox_simulation", "production_verified"] },
+        "ebmMrc": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "ebmSdcId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "ebmBranchCode": { "type": "string", "minLength": 2, "maxLength": 10 },
+        "ebmCertSerial": { "type": "string", "minLength": 6, "maxLength": 80 },
+        "ebmVerifiedAt": { "type": "string", "maxLength": 64 },
+        "ebmEndpointUrl": { "type": "string", "maxLength": 240 },
+        "ebmKeyPreview": { "type": "string", "maxLength": 40 },
+        "ebmDeviceType": { "type": "string", "enum": ["vsdc_cloud", "hardware_sdc"] },
+        "receiptPrefix": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "receiptFooter": { "type": "string", "maxLength": 300 },
+        "allowNegativeStock": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nextReceiptCounter": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "name", "legalName", "tin", "currencyCode", "timezone", "taxMode",
+        "ebmMode", "ebmMrc", "ebmSdcId", "receiptPrefix", "allowNegativeStock",
+        "ownerUid", "nextReceiptCounter", "createdAt", "updatedAt"
+      ]
+    },
+    "MemberDoc": {
+      "title": "MemberDoc",
+      "description": "Business staff membership & RBAC role",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["owner", "manager", "accountant", "cashier", "stock_manager", "auditor"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "preferredLanguage": { "type": "string", "enum": ["rw", "en"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "email", "displayName", "role", "status", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "BranchDoc": {
+      "title": "BranchDoc",
+      "description": "Retail store branch",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "code", "isActive", "createdAt"]
+    },
+    "CategoryDoc": {
+      "title": "CategoryDoc",
+      "description": "Product category",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nameRw": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "nameRw", "isActive", "createdAt"]
+    },
+    "ProductDoc": {
+      "title": "ProductDoc",
+      "description": "Retail SKU with RRA tax category",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nameRw": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "taxCategory": { "type": "string", "enum": ["B_VAT_18", "A_EXEMPT", "C_ZERO"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "categoryId", "name", "nameRw", "sku", "unit",
+        "unitCost", "sellingPrice", "reorderLevel", "taxCategory", "isActive",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "InventoryBalanceDoc": {
+      "title": "InventoryBalanceDoc",
+      "description": "Branch on-hand stock quantity",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quantity": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "branchId", "productId", "quantity", "updatedAt"]
+    },
+    "StockMovementDoc": {
+      "title": "StockMovementDoc",
+      "description": "Append-only stock movement ledger record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "movementType": { "type": "string", "enum": ["opening", "purchase_receipt", "sale", "sale_return", "damage", "adjustment", "transfer_in", "transfer_out"] },
+        "quantityDelta": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "unitCostSnapshot": { "type": "number" },
+        "sourceType": { "type": "string", "enum": ["sale", "purchase", "adjustment", "void", "opening"] },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "branchId", "productId", "productName", "movementType",
+        "quantityDelta", "balanceAfter", "unitCostSnapshot", "sourceType", "sourceId",
+        "reason", "actorUserId", "actorName", "createdAt"
+      ]
+    },
+    "SupplierDoc": {
+      "title": "SupplierDoc",
+      "description": "Registered goods supplier",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "tin": { "type": "string", "maxLength": 24 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "isActive", "createdAt"]
+    },
+    "PurchaseDoc": {
+      "title": "PurchaseDoc",
+      "description": "Purchase order & goods receipt",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "referenceNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "received", "cancelled"] },
+        "subtotal": { "type": "number" },
+        "total": { "type": "number" },
+        "items": { "type": "array" },
+        "receivedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "branchId", "supplierId", "supplierName", "referenceNumber", "status", "subtotal", "total", "items", "createdAt", "updatedAt"]
+    },
+    "CustomerDoc": {
+      "title": "CustomerDoc",
+      "description": "Retail or B2B customer with optional TIN",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "tin": { "type": "string", "maxLength": 24 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "isActive", "createdAt"]
+    },
+    "CustomerLedgerDoc": {
+      "title": "CustomerLedgerDoc",
+      "description": "Append-only credit charge and repayment entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entryType": { "type": "string", "enum": ["credit_charge", "repayment"] },
+        "amount": { "type": "number" },
+        "reference": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "customerId", "branchId", "entryType", "amount", "reference", "actorName", "createdAt"]
+    },
+    "SaleDoc": {
+      "title": "SaleDoc",
+      "description": "EBM v2.1 signed retail sale transaction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cashierUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "receiptNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["posted", "partially_paid", "paid", "voided", "refunded"] },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "localLevyRate": { "type": "number" },
+        "localLevyAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "cogsTotal": { "type": "number" },
+        "grossProfit": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mtn_momo", "airtel_money", "card", "bank_transfer", "credit"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "confirmed", "failed", "reversed", "refunded"] },
+        "idempotencyKey": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "items": { "type": "array" },
+        "ebm": { "type": "object" },
+        "voidReason": { "type": "string", "maxLength": 240 },
+        "voidedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "branchId", "branchName", "cashierUserId", "cashierName",
+        "receiptNumber", "status", "subtotal", "discountTotal", "taxTotal", "total",
+        "cogsTotal", "grossProfit", "amountPaid", "paymentMethod", "paymentStatus",
+        "idempotencyKey", "items", "ebm", "createdAt", "updatedAt"
+      ]
+    },
+    "ExpenseDoc": {
+      "title": "ExpenseDoc",
+      "description": "Operating expense record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "payee": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mtn_momo", "airtel_money", "card", "bank_transfer", "credit"] },
+        "expenseDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "referenceNumber": { "type": "string", "maxLength": 64 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "branchId", "category", "payee", "amount", "paymentMethod", "expenseDate", "createdByName", "createdAt"]
+    },
+    "CashSessionDoc": {
+      "title": "CashSessionDoc",
+      "description": "Cash drawer shift session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openingAmount": { "type": "number" },
+        "cashSalesTotal": { "type": "number" },
+        "cashExpensesTotal": { "type": "number" },
+        "expectedClosingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "branchId", "cashierUserId", "cashierName", "openingAmount", "cashSalesTotal", "cashExpensesTotal", "expectedClosingAmount", "status", "openedAt", "createdAt", "updatedAt"]
+    },
+    "AuditLogDoc": {
+      "title": "AuditLogDoc",
+      "description": "Append-only SHA-256 hash-chained & AES-256-GCM sealed audit entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sequence": { "type": "number" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["owner", "manager", "accountant", "cashier", "stock_manager", "auditor"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "entityType": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "requestId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 320 },
+        "metadataEncrypted": { "type": "boolean" },
+        "metadataCipherPreview": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "metadataSafe": { "type": "object" },
+        "previousHash": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "entryHash": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "createdAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "sequence", "businessId", "actorUserId", "actorName", "actorRole",
+        "action", "entityType", "entityId", "severity", "requestId", "summary",
+        "metadataEncrypted", "metadataCipherPreview", "metadataSafe", "previousHash",
+        "entryHash", "createdAtIso", "createdAt"
+      ]
+    },
+    "InvitationDoc": {
+      "title": "InvitationDoc",
+      "description": "Cloud staff invitation keyed by ID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "manager", "accountant", "cashier", "stock_manager", "auditor"] },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "email", "displayName", "role", "status", "createdAt"]
+    },
+    "AuditHeadDoc": {
+      "title": "AuditHeadDoc",
+      "description": "Latest audit sequence and SHA-256 hash pointer for append-only chaining",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSequence": { "type": "number" },
+        "lastHash": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "lastSequence", "lastHash", "updatedAt"]
+    },
+    "RiskCaseDoc": {
+      "title": "RiskCaseDoc",
+      "description": "Cloud risk management and AI mitigation case record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "riskKey": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["security", "fiscal", "inventory", "pricing", "cash", "credit"] },
+        "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["open", "mitigating", "resolved"] },
+        "mitigationNotes": { "type": "string", "maxLength": 1500 },
+        "aiPlanSummary": { "type": "string", "maxLength": 2000 },
+        "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "riskKey", "title", "category", "severity",
+        "status", "actorUserId", "actorName", "updatedAtIso", "updatedAt"
+      ]
+    },
+    "EbmCredentialVaultDoc": {
+      "title": "EbmCredentialVaultDoc",
+      "description": "Owner-only AES-256-GCM encrypted RRA SDC certificate and API credential vault",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["active"] },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "deviceType": { "type": "string", "enum": ["vsdc_cloud", "hardware_sdc"] },
+        "endpointUrl": { "type": "string", "minLength": 10, "maxLength": 240 },
+        "apiKeyMasked": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "certFingerprint": { "type": "string", "minLength": 6, "maxLength": 80 },
+        "encryptedPayload": { "type": "string", "minLength": 24, "maxLength": 8192 },
+        "verifiedAt": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "status", "deviceType", "endpointUrl", "apiKeyMasked",
+        "certFingerprint", "encryptedPayload", "verifiedAt", "updatedByUid", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/InvitationDoc" },
+      "description": "Staff invitations for multi-device Google Sign-In onboarding"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserDoc" },
+      "description": "User workspace profile pointer (non-PII)"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateDoc" },
+      "description": "Private user PII isolated by owner UID"
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessDoc" },
+      "description": "Business entity configuration & EBM credentials"
+    },
+    "/businesses/{businessId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberDoc" },
+      "description": "Business staff RBAC membership records"
+    },
+    "/businesses/{businessId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/BranchDoc" },
+      "description": "Store branches under a business"
+    },
+    "/businesses/{businessId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CategoryDoc" },
+      "description": "Product categories under a business"
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductDoc" },
+      "description": "Retail products and tax categories"
+    },
+    "/businesses/{businessId}/inventoryBalances/{balanceId}": {
+      "schema": { "$ref": "#/entities/InventoryBalanceDoc" },
+      "description": "Branch stock balances per product"
+    },
+    "/businesses/{businessId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovementDoc" },
+      "description": "Append-only stock movement ledger"
+    },
+    "/businesses/{businessId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/SupplierDoc" },
+      "description": "Registered suppliers"
+    },
+    "/businesses/{businessId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/PurchaseDoc" },
+      "description": "Purchase orders and goods receipts"
+    },
+    "/businesses/{businessId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerDoc" },
+      "description": "Customers with optional RRA TIN"
+    },
+    "/businesses/{businessId}/customerLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/CustomerLedgerDoc" },
+      "description": "Append-only customer credit ledger"
+    },
+    "/businesses/{businessId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleDoc" },
+      "description": "EBM v2.1 signed retail sales"
+    },
+    "/businesses/{businessId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseDoc" },
+      "description": "Operating expenses"
+    },
+    "/businesses/{businessId}/cashSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CashSessionDoc" },
+      "description": "Cash register sessions"
+    },
+    "/businesses/{businessId}/auditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLogDoc" },
+      "description": "Append-only SHA-256 hash-chained audit logs"
+    },
+    "/businesses/{businessId}/auditHead/{headId}": {
+      "schema": { "$ref": "#/entities/AuditHeadDoc" },
+      "description": "Atomic head pointer for audit log sequence and SHA-256 hash chaining"
+    },
+    "/businesses/{businessId}/riskCases/{caseId}": {
+      "schema": { "$ref": "#/entities/RiskCaseDoc" },
+      "description": "Cloud risk mitigation cases and AI resolution plans"
+    },
+    "/businesses/{businessId}/ebmCredentials/{credId}": {
+      "schema": { "$ref": "#/entities/EbmCredentialVaultDoc" },
+      "description": "Owner-only AES-256-GCM encrypted RRA SDC certificate & API credentials vault"
+    }
+  }
+}

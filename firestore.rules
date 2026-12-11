@@ -1,0 +1,943 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Security Primitives ----------
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email == 'iramuzijohn@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
+    }
+
+    function memberExists(businessId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid));
+    }
+
+    function getMember(businessId) {
+      return get(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember(businessId) {
+      return isBootstrapAdmin()
+        || isBusinessOwner(businessId)
+        || (memberExists(businessId) && getMember(businessId).status == 'active');
+    }
+
+    function hasRole(businessId, allowedRoles) {
+      return isBootstrapAdmin()
+        || isBusinessOwner(businessId)
+        || (memberExists(businessId)
+          && getMember(businessId).status == 'active'
+          && getMember(businessId).role in allowedRoles);
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'activeBusinessId', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('activeBusinessId' in data) || data.activeBusinessId == null || isValidId(data.activeBusinessId))
+        && data.preferredLanguage in ['rw', 'en']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvitationDoc(data, inviteId) {
+      return data.keys().hasAll(['id', 'businessId', 'email', 'displayName', 'role', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'branchId', 'email', 'displayName', 'role', 'status', 'createdAt'])
+        && data.id == inviteId
+        && isValidId(data.id)
+        && isValidId(data.businessId)
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.role in ['owner', 'manager', 'accountant', 'cashier', 'stock_manager', 'auditor']
+        && data.status in ['pending', 'accepted']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBusinessDoc(data, businessId) {
+      return data.keys().hasAll([
+          'id', 'name', 'legalName', 'tin', 'currencyCode', 'timezone',
+          'taxMode', 'ebmMode', 'ebmMrc', 'ebmSdcId', 'receiptPrefix',
+          'allowNegativeStock', 'ownerUid', 'nextReceiptCounter', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'legalName', 'tin', 'phone', 'email', 'address',
+          'currencyCode', 'timezone', 'taxMode', 'localLevyRate', 'ebmMode', 'ebmMrc', 'ebmSdcId',
+          'ebmBranchCode', 'ebmCertSerial', 'ebmVerifiedAt',
+          'ebmEndpointUrl', 'ebmKeyPreview', 'ebmDeviceType',
+          'receiptPrefix', 'receiptFooter', 'allowNegativeStock', 'ownerUid',
+          'nextReceiptCounter', 'createdAt', 'updatedAt'
+        ])
+        && data.id == businessId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.legalName is string && data.legalName.size() >= 2 && data.legalName.size() <= 160
+        && data.tin is string && data.tin.size() >= 9 && data.tin.size() <= 20 && data.tin.matches('^[0-9A-Za-z\\-]+$')
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && data.currencyCode == 'RWF'
+        && data.timezone == 'Africa/Kigali'
+        && data.taxMode in ['inclusive', 'exclusive']
+        && (!('localLevyRate' in data) || (data.localLevyRate is number && data.localLevyRate >= 0 && data.localLevyRate <= 0.1))
+        && data.ebmMode in ['sandbox_simulation', 'production_verified']
+        && data.ebmMrc is string && data.ebmMrc.size() >= 3 && data.ebmMrc.size() <= 64
+        && data.ebmSdcId is string && data.ebmSdcId.size() >= 3 && data.ebmSdcId.size() <= 64
+        && (!('ebmBranchCode' in data) || (data.ebmBranchCode is string && data.ebmBranchCode.size() >= 2 && data.ebmBranchCode.size() <= 10))
+        && (!('ebmCertSerial' in data) || data.ebmCertSerial == null || (data.ebmCertSerial is string && data.ebmCertSerial.size() >= 6 && data.ebmCertSerial.size() <= 80))
+        && (!('ebmVerifiedAt' in data) || data.ebmVerifiedAt == null || (data.ebmVerifiedAt is string && data.ebmVerifiedAt.size() >= 10 && data.ebmVerifiedAt.size() <= 64))
+        && (!('ebmEndpointUrl' in data) || data.ebmEndpointUrl == null || (data.ebmEndpointUrl is string && data.ebmEndpointUrl.size() >= 10 && data.ebmEndpointUrl.size() <= 240))
+        && (!('ebmKeyPreview' in data) || data.ebmKeyPreview == null || (data.ebmKeyPreview is string && data.ebmKeyPreview.size() >= 4 && data.ebmKeyPreview.size() <= 64))
+        && (!('ebmDeviceType' in data) || data.ebmDeviceType in ['vsdc_cloud', 'hardware_sdc'])
+        && data.receiptPrefix is string && data.receiptPrefix.size() >= 2 && data.receiptPrefix.size() <= 12
+        && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 300))
+        && data.allowNegativeStock is bool
+        && isValidId(data.ownerUid)
+        && data.nextReceiptCounter is number && data.nextReceiptCounter >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberDoc(data, businessId, memberId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'email', 'displayName', 'role', 'status', 'preferredLanguage', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'uid', 'branchId', 'inviteId', 'email', 'displayName', 'phone', 'role', 'status', 'preferredLanguage', 'createdAt', 'updatedAt'
+        ])
+        && data.id == memberId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && (!('uid' in data) || data.uid == null || isValidId(data.uid))
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && (!('inviteId' in data) || data.inviteId == null || isValidId(data.inviteId))
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.role in ['owner', 'manager', 'accountant', 'cashier', 'stock_manager', 'auditor']
+        && data.status in ['active', 'suspended']
+        && data.preferredLanguage in ['rw', 'en']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBranchDoc(data, businessId, branchId) {
+      return data.keys().hasAll(['id', 'businessId', 'name', 'code', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'name', 'code', 'phone', 'address', 'isActive', 'createdAt'])
+        && data.id == branchId
+        && data.businessId == businessId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 24
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCategoryDoc(data, businessId, categoryId) {
+      return data.keys().hasAll(['id', 'businessId', 'name', 'nameRw', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'name', 'nameRw', 'description', 'isActive', 'createdAt'])
+        && data.id == categoryId
+        && data.businessId == businessId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.nameRw is string && data.nameRw.size() >= 1 && data.nameRw.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductDoc(data, businessId, productId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'categoryId', 'name', 'nameRw', 'sku', 'unit',
+          'unitCost', 'sellingPrice', 'reorderLevel', 'taxCategory', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'categoryId', 'name', 'nameRw', 'sku', 'barcode', 'unit',
+          'unitCost', 'sellingPrice', 'reorderLevel', 'taxCategory', 'isActive', 'archivedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == productId
+        && data.businessId == businessId
+        && isValidId(data.categoryId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.nameRw is string && data.nameRw.size() >= 1 && data.nameRw.size() <= 160
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+        && data.unitCost is number && data.unitCost >= 0
+        && data.sellingPrice is number && data.sellingPrice >= 0
+        && data.reorderLevel is number && data.reorderLevel >= 0
+        && data.taxCategory in ['B_VAT_18', 'A_EXEMPT', 'C_ZERO']
+        && data.isActive is bool
+        && (!('archivedAt' in data) || data.archivedAt == null || data.archivedAt is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryBalanceDoc(data, businessId, balanceId) {
+      return data.keys().hasAll(['id', 'businessId', 'branchId', 'productId', 'quantity', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'branchId', 'productId', 'quantity', 'updatedAt'])
+        && data.id == balanceId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.productId)
+        && data.quantity is number
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovementDoc(data, businessId, movementId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'branchId', 'productId', 'productName', 'movementType',
+          'quantityDelta', 'balanceAfter', 'unitCostSnapshot', 'sourceType', 'sourceId',
+          'reason', 'actorUserId', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'branchId', 'productId', 'productName', 'movementType',
+          'quantityDelta', 'balanceAfter', 'unitCostSnapshot', 'sourceType', 'sourceId',
+          'reason', 'actorUserId', 'actorName', 'createdAt'
+        ])
+        && data.id == movementId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160
+        && data.movementType in ['opening', 'purchase_receipt', 'sale', 'sale_return', 'damage', 'adjustment', 'transfer_in', 'transfer_out']
+        && data.quantityDelta is number
+        && data.balanceAfter is number
+        && data.unitCostSnapshot is number && data.unitCostSnapshot >= 0
+        && data.sourceType in ['sale', 'purchase', 'adjustment', 'void', 'opening']
+        && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && data.actorUserId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupplierDoc(data, businessId, supplierId) {
+      return data.keys().hasAll(['id', 'businessId', 'name', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'name', 'tin', 'phone', 'email', 'address', 'isActive', 'createdAt'])
+        && data.id == supplierId
+        && data.businessId == businessId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && (!('tin' in data) || (data.tin is string && data.tin.size() <= 24))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPurchaseDoc(data, businessId, purchaseId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'branchId', 'supplierId', 'supplierName',
+          'referenceNumber', 'status', 'subtotal', 'total', 'items', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'branchId', 'supplierId', 'supplierName',
+          'referenceNumber', 'status', 'subtotal', 'total', 'items',
+          'receivedByName', 'receivedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == purchaseId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140
+        && data.referenceNumber is string && data.referenceNumber.size() >= 1 && data.referenceNumber.size() <= 64
+        && data.status in ['draft', 'received', 'cancelled']
+        && data.subtotal is number && data.subtotal >= 0
+        && data.total is number && data.total >= 0
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map
+        && (!('receivedByName' in data) || data.receivedByName == null || (data.receivedByName is string && data.receivedByName.size() <= 120))
+        && (!('receivedAt' in data) || data.receivedAt == null || data.receivedAt is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerDoc(data, businessId, customerId) {
+      return data.keys().hasAll(['id', 'businessId', 'name', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'name', 'tin', 'phone', 'email', 'address', 'isActive', 'createdAt'])
+        && data.id == customerId
+        && data.businessId == businessId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && (!('tin' in data) || (data.tin is string && data.tin.size() <= 24))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && data.isActive is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomerLedgerDoc(data, businessId, entryId) {
+      return data.keys().hasAll(['id', 'businessId', 'customerId', 'branchId', 'entryType', 'amount', 'reference', 'actorName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'customerId', 'branchId', 'entryType', 'amount', 'reference', 'paymentMethod', 'actorName', 'createdAt'])
+        && data.id == entryId
+        && data.businessId == businessId
+        && isValidId(data.customerId)
+        && isValidId(data.branchId)
+        && data.entryType in ['credit_charge', 'repayment']
+        && data.amount is number && data.amount > 0
+        && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 80
+        && (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'mtn_momo', 'airtel_money', 'card', 'bank_transfer', 'credit'])
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSaleDoc(data, businessId, saleId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'branchId', 'branchName', 'cashierUserId', 'cashierName',
+          'receiptNumber', 'status', 'subtotal', 'discountTotal', 'taxTotal', 'total',
+          'cogsTotal', 'grossProfit', 'amountPaid', 'paymentMethod', 'paymentStatus',
+          'idempotencyKey', 'items', 'ebm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'branchId', 'branchName', 'customerId', 'customerName', 'customerTin',
+          'cashierUserId', 'cashierName', 'receiptNumber', 'status', 'subtotal', 'discountTotal',
+          'taxTotal', 'localLevyRate', 'localLevyAmount', 'total', 'cogsTotal', 'grossProfit', 'amountPaid', 'paymentMethod',
+          'paymentStatus', 'paymentReference', 'idempotencyKey', 'items', 'ebm',
+          'voidReason', 'voidedByName', 'voidedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == saleId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 120
+        && (!('customerId' in data) || data.customerId == null || isValidId(data.customerId))
+        && (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 140))
+        && (!('customerTin' in data) || data.customerTin == null || (data.customerTin is string && data.customerTin.size() <= 24))
+        && isValidId(data.cashierUserId)
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.receiptNumber is string && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 40
+        && data.status in ['posted', 'partially_paid', 'paid', 'voided', 'refunded']
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountTotal is number && data.discountTotal >= 0
+        && data.taxTotal is number && data.taxTotal >= 0
+        && (!('localLevyRate' in data) || (data.localLevyRate is number && data.localLevyRate >= 0 && data.localLevyRate <= 0.1))
+        && (!('localLevyAmount' in data) || (data.localLevyAmount is number && data.localLevyAmount >= 0))
+        && data.total is number && data.total >= 0
+        && data.cogsTotal is number && data.cogsTotal >= 0
+        && data.grossProfit is number
+        && data.amountPaid is number && data.amountPaid >= 0
+        && data.paymentMethod in ['cash', 'mtn_momo', 'airtel_money', 'card', 'bank_transfer', 'credit']
+        && data.paymentStatus in ['pending', 'confirmed', 'failed', 'reversed', 'refunded']
+        && (!('paymentReference' in data) || data.paymentReference == null || (data.paymentReference is string && data.paymentReference.size() <= 80))
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 128
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map
+        && data.ebm is map && data.ebm.keys().hasAll([
+          'ebmVersion', 'sdcId', 'mrc', 'receiptCounter', 'totalCounter',
+          'internalData', 'receiptSignature', 'qrPayload', 'cisDateTime',
+          'taxpayerTin', 'taxBreakdown', 'encryptedPayloadDigest', 'syncStatus'
+        ])
+        && data.ebm.syncStatus in ['verified_sandbox', 'verified_production', 'queued_offline']
+        && (!('voidReason' in data) || data.voidReason == null || (data.voidReason is string && data.voidReason.size() <= 240))
+        && (!('voidedByName' in data) || data.voidedByName == null || (data.voidedByName is string && data.voidedByName.size() <= 120))
+        && (!('voidedAt' in data) || data.voidedAt == null || data.voidedAt is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseDoc(data, businessId, expenseId) {
+      return data.keys().hasAll(['id', 'businessId', 'branchId', 'category', 'payee', 'amount', 'paymentMethod', 'expenseDate', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'branchId', 'category', 'description', 'payee', 'amount', 'paymentMethod', 'expenseDate', 'referenceNumber', 'createdByName', 'createdAt'])
+        && data.id == expenseId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && data.payee is string && data.payee.size() >= 1 && data.payee.size() <= 120
+        && data.amount is number && data.amount > 0
+        && data.paymentMethod in ['cash', 'mtn_momo', 'airtel_money', 'card', 'bank_transfer', 'credit']
+        && data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 20
+        && (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 64))
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCashSessionDoc(data, businessId, sessionId) {
+      return data.keys().hasAll(['id', 'businessId', 'branchId', 'cashierUserId', 'cashierName', 'openingAmount', 'cashSalesTotal', 'cashExpensesTotal', 'expectedClosingAmount', 'status', 'openedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'branchId', 'cashierUserId', 'cashierName', 'openingAmount', 'cashSalesTotal', 'cashExpensesTotal', 'expectedClosingAmount', 'actualClosingAmount', 'variance', 'status', 'openedAt', 'closedAt', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == sessionId
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.cashierUserId)
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.openingAmount is number && data.openingAmount >= 0
+        && data.cashSalesTotal is number && data.cashSalesTotal >= 0
+        && data.cashExpensesTotal is number && data.cashExpensesTotal >= 0
+        && data.expectedClosingAmount is number
+        && (!('actualClosingAmount' in data) || data.actualClosingAmount == null || data.actualClosingAmount is number)
+        && (!('variance' in data) || data.variance == null || data.variance is number)
+        && data.status in ['open', 'closed']
+        && data.openedAt is string && data.openedAt.size() >= 10 && data.openedAt.size() <= 40
+        && (!('closedAt' in data) || data.closedAt == null || data.closedAt is string)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLogDoc(data, businessId, auditId) {
+      return data.keys().hasAll([
+          'id', 'sequence', 'businessId', 'actorUserId', 'actorName', 'actorRole',
+          'action', 'entityType', 'entityId', 'severity', 'requestId', 'summary',
+          'metadataEncrypted', 'metadataCipherPreview', 'metadataSafe',
+          'previousHash', 'entryHash', 'createdAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sequence', 'businessId', 'branchId', 'actorUserId', 'actorName', 'actorRole',
+          'action', 'entityType', 'entityId', 'severity', 'requestId', 'summary',
+          'metadataEncrypted', 'metadataCipherPreview', 'metadataSafe',
+          'previousHash', 'entryHash', 'createdAtIso', 'createdAt'
+        ])
+        && data.id == auditId
+        && data.sequence is number && data.sequence >= 1
+        && data.businessId == businessId
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && data.actorUserId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole in ['owner', 'manager', 'accountant', 'cashier', 'stock_manager', 'auditor']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 64
+        && data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 64
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.severity in ['info', 'warning', 'critical']
+        && data.requestId is string && data.requestId.size() >= 4 && data.requestId.size() <= 64
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 320
+        && data.metadataEncrypted is bool
+        && data.metadataCipherPreview is string && data.metadataCipherPreview.size() >= 4 && data.metadataCipherPreview.size() <= 160
+        && data.metadataSafe is map && data.metadataSafe.keys().size() <= 16
+        && data.previousHash is string && data.previousHash.size() >= 10 && data.previousHash.size() <= 128
+        && data.entryHash is string && data.entryHash.size() >= 10 && data.entryHash.size() <= 128
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditHeadDoc(data, businessId, headId) {
+      return data.keys().hasAll(['id', 'businessId', 'lastSequence', 'lastHash', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'lastSequence', 'lastHash', 'updatedAt'])
+        && data.id == headId
+        && data.businessId == businessId
+        && data.lastSequence is number && data.lastSequence >= 0
+        && data.lastHash is string && data.lastHash.size() >= 10 && data.lastHash.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRiskCaseDoc(data, businessId, caseId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'riskKey', 'title', 'category', 'severity',
+          'status', 'actorUserId', 'actorName', 'updatedAtIso', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'riskKey', 'title', 'category', 'severity',
+          'status', 'mitigationNotes', 'aiPlanSummary', 'actorUserId',
+          'actorName', 'updatedAtIso', 'updatedAt'
+        ])
+        && data.id == caseId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && data.riskKey is string && data.riskKey.size() >= 2 && data.riskKey.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.category in ['security', 'fiscal', 'inventory', 'pricing', 'cash', 'credit']
+        && data.severity in ['critical', 'high', 'medium', 'low']
+        && data.status in ['open', 'mitigating', 'resolved']
+        && (!('mitigationNotes' in data) || data.mitigationNotes == null || (data.mitigationNotes is string && data.mitigationNotes.size() <= 1500))
+        && (!('aiPlanSummary' in data) || data.aiPlanSummary == null || (data.aiPlanSummary is string && data.aiPlanSummary.size() <= 2000))
+        && data.actorUserId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEbmCredentialVaultDoc(data, businessId, credId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'status', 'deviceType', 'endpointUrl', 'apiKeyMasked',
+          'certFingerprint', 'encryptedPayload', 'verifiedAt', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'status', 'deviceType', 'endpointUrl', 'apiKeyMasked',
+          'certFingerprint', 'encryptedPayload', 'verifiedAt', 'updatedByUid', 'updatedAt'
+        ])
+        && data.id == credId
+        && credId == 'active'
+        && data.businessId == businessId
+        && data.status in ['active', 'revoked']
+        && data.deviceType in ['vsdc_cloud', 'hardware_sdc']
+        && data.endpointUrl is string && data.endpointUrl.size() >= 10 && data.endpointUrl.size() <= 240
+        && data.apiKeyMasked is string && data.apiKeyMasked.size() >= 4 && data.apiKeyMasked.size() <= 64
+        && data.certFingerprint is string && data.certFingerprint.size() >= 6 && data.certFingerprint.size() <= 80
+        && data.encryptedPayload is string && data.encryptedPayload.size() >= 24 && data.encryptedPayload.size() <= 8192
+        && data.encryptedPayload.matches('^aes256gcm:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$')
+        && data.verifiedAt is string && data.verifiedAt.size() >= 10 && data.verifiedAt.size() <= 64
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- Connection Check Doc ----------
+    match /test/connection {
+      allow get: if request.auth != null;
+    }
+
+    // ---------- Staff Invitations ----------
+    match /invitations/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn() && (existing().email == request.auth.token.email || isActiveMember(existing().businessId));
+      allow list: if isSignedIn() && existing().email == request.auth.token.email;
+      allow create: if isValidId(inviteId)
+        && isSignedIn()
+        && isValidInvitationDoc(incoming(), inviteId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && hasRole(incoming().businessId, ['owner']);
+      allow update: if isValidId(inviteId)
+        && isSignedIn()
+        && isValidInvitationDoc(incoming(), inviteId)
+        && existing().status == 'pending'
+        && incoming().status == 'accepted'
+        && existing().email == request.auth.token.email
+        && incoming().createdAt == existing().createdAt
+        && incoming().businessId == existing().businessId
+        && incoming().role == existing().role
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+    }
+
+    // ---------- User Profiles & Split PII ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isBootstrapAdmin());
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserDoc(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserDoc(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeBusinessId', 'preferredLanguage', 'updatedAt']);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isBootstrapAdmin());
+        allow create, update: if isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivateDoc(incoming(), userId)
+          && incoming().updatedAt == request.time;
+      }
+    }
+
+    // ---------- Businesses & Subcollections ----------
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && isActiveMember(businessId);
+      allow list: if isSignedIn() && (isBootstrapAdmin() || existing().ownerUid == request.auth.uid);
+
+      allow create: if isValidId(businessId)
+        && isSignedIn()
+        && isValidBusinessDoc(incoming(), businessId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid));
+
+      allow update: if isValidId(businessId)
+        && isValidBusinessDoc(incoming(), businessId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          (hasRole(businessId, ['owner'])
+            && (incoming().ebmMode != 'production_verified'
+              || ('ebmCertSerial' in incoming() && incoming().ebmCertSerial is string && incoming().ebmCertSerial.size() >= 6))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'legalName', 'tin', 'phone', 'address', 'taxMode', 'localLevyRate',
+              'ebmMode', 'ebmMrc', 'ebmSdcId', 'ebmBranchCode', 'ebmCertSerial', 'ebmVerifiedAt',
+              'ebmEndpointUrl', 'ebmKeyPreview', 'ebmDeviceType',
+              'receiptPrefix', 'receiptFooter', 'allowNegativeStock', 'updatedAt'
+            ]))
+          || (hasRole(businessId, ['owner', 'manager', 'cashier'])
+            && incoming().nextReceiptCounter == existing().nextReceiptCounter + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextReceiptCounter', 'updatedAt']))
+        );
+
+      // Members
+      match /members/{memberId} {
+        allow get: if isValidId(businessId) && isValidId(memberId) && (isActiveMember(businessId) || isOwner(memberId));
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(memberId)
+          && isValidMemberDoc(incoming(), businessId, memberId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (memberId == request.auth.uid
+              && incoming().uid == request.auth.uid
+              && incoming().role == 'owner'
+              && existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+            || (memberId == request.auth.uid
+              && incoming().uid == request.auth.uid
+              && 'inviteId' in incoming()
+              && incoming().inviteId is string
+              && exists(/databases/$(database)/documents/invitations/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/invitations/$(incoming().inviteId)).data.email == request.auth.token.email
+              && get(/databases/$(database)/documents/invitations/$(incoming().inviteId)).data.businessId == businessId
+              && get(/databases/$(database)/documents/invitations/$(incoming().inviteId)).data.role == incoming().role)
+            || hasRole(businessId, ['owner'])
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(memberId)
+          && isValidMemberDoc(incoming(), businessId, memberId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().businessId == existing().businessId
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'branchId', 'displayName', 'phone', 'preferredLanguage', 'updatedAt']);
+      }
+
+      // Branches
+      match /branches/{branchId} {
+        allow get: if isValidId(businessId) && isValidId(branchId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(branchId)
+          && isValidBranchDoc(incoming(), businessId, branchId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      // Categories
+      match /categories/{categoryId} {
+        allow get: if isValidId(businessId) && isValidId(categoryId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(categoryId)
+          && isValidCategoryDoc(incoming(), businessId, categoryId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      // Products
+      match /products/{productId} {
+        allow get: if isValidId(businessId) && isValidId(productId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(productId)
+          && isValidProductDoc(incoming(), businessId, productId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(productId)
+          && isValidProductDoc(incoming(), businessId, productId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().businessId == existing().businessId
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'archivedAt', 'sellingPrice', 'unitCost', 'reorderLevel', 'name', 'nameRw', 'updatedAt']);
+      }
+
+      // Inventory Balances
+      match /inventoryBalances/{balanceId} {
+        allow get: if isValidId(businessId) && isValidId(balanceId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(balanceId)
+          && isValidInventoryBalanceDoc(incoming(), businessId, balanceId)
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager', 'cashier'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(balanceId)
+          && isValidInventoryBalanceDoc(incoming(), businessId, balanceId)
+          && incoming().businessId == existing().businessId
+          && incoming().branchId == existing().branchId
+          && incoming().productId == existing().productId
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager', 'cashier'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']);
+      }
+
+      // Append-Only Stock Movements
+      match /stockMovements/{movementId} {
+        allow get: if isValidId(businessId) && isValidId(movementId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(movementId)
+          && isValidStockMovementDoc(incoming(), businessId, movementId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager', 'cashier'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+
+      // Suppliers
+      match /suppliers/{supplierId} {
+        allow get: if isValidId(businessId) && isValidId(supplierId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(supplierId)
+          && isValidSupplierDoc(incoming(), businessId, supplierId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager', 'accountant'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      // Purchases
+      match /purchases/{purchaseId} {
+        allow get: if isValidId(businessId) && isValidId(purchaseId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(purchaseId)
+          && isValidPurchaseDoc(incoming(), businessId, purchaseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(purchaseId)
+          && isValidPurchaseDoc(incoming(), businessId, purchaseId)
+          && existing().status == 'draft'
+          && incoming().status == 'received'
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedByName', 'receivedAt', 'updatedAt']);
+      }
+
+      // Customers
+      match /customers/{customerId} {
+        allow get: if isValidId(businessId) && isValidId(customerId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(customerId)
+          && isValidCustomerDoc(incoming(), businessId, customerId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'cashier', 'accountant'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      // Append-Only Customer Ledger
+      match /customerLedger/{entryId} {
+        allow get: if isValidId(businessId) && isValidId(entryId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(entryId)
+          && isValidCustomerLedgerDoc(incoming(), businessId, entryId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'cashier', 'accountant'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+
+      // Sales (terminal state lock on voided)
+      match /sales/{saleId} {
+        allow get: if isValidId(businessId) && isValidId(saleId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(saleId)
+          && isValidSaleDoc(incoming(), businessId, saleId)
+          && incoming().status in ['paid', 'posted']
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'cashier'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(saleId)
+          && isValidSaleDoc(incoming(), businessId, saleId)
+          && existing().status != 'voided'
+          && incoming().status == 'voided'
+          && incoming().paymentStatus == 'reversed'
+          && incoming().createdAt == existing().createdAt
+          && incoming().total == existing().total
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'voidReason', 'voidedByName', 'voidedAt', 'updatedAt']);
+      }
+
+      // Expenses
+      match /expenses/{expenseId} {
+        allow get: if isValidId(businessId) && isValidId(expenseId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(expenseId)
+          && isValidExpenseDoc(incoming(), businessId, expenseId)
+          && incoming().createdAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'accountant'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      // Cash Sessions
+      match /cashSessions/{sessionId} {
+        allow get: if isValidId(businessId) && isValidId(sessionId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(sessionId)
+          && isValidCashSessionDoc(incoming(), businessId, sessionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'cashier', 'accountant'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(sessionId)
+          && isValidCashSessionDoc(incoming(), businessId, sessionId)
+          && existing().status == 'open'
+          && incoming().createdAt == existing().createdAt
+          && incoming().openingAmount == existing().openingAmount
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'cashier', 'accountant'])
+          && (
+            (incoming().status == 'open'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['cashSalesTotal', 'cashExpensesTotal', 'expectedClosingAmount', 'updatedAt']))
+            || (incoming().status == 'closed'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualClosingAmount', 'variance', 'closedAt', 'notes', 'updatedAt']))
+          );
+      }
+
+      // Append-Only SHA-256 Hash-Chained Audit Logs
+      match /auditLogs/{auditId} {
+        allow get: if isValidId(businessId) && isValidId(auditId) && hasRole(businessId, ['owner', 'manager', 'accountant', 'auditor']);
+        allow list: if hasRole(businessId, ['owner', 'manager', 'accountant', 'auditor']);
+        allow create: if isValidId(businessId)
+          && isValidId(auditId)
+          && isValidAuditLogDoc(incoming(), businessId, auditId)
+          && incoming().createdAt == request.time
+          && (
+            isActiveMember(businessId)
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+
+      // Atomic Audit Chain Head Pointer
+      match /auditHead/{headId} {
+        allow get: if isValidId(businessId) && isValidId(headId) && isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(headId)
+          && isValidAuditHeadDoc(incoming(), businessId, headId)
+          && incoming().updatedAt == request.time
+          && (
+            isActiveMember(businessId)
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(headId)
+          && isValidAuditHeadDoc(incoming(), businessId, headId)
+          && incoming().businessId == existing().businessId
+          && incoming().lastSequence == existing().lastSequence + 1
+          && incoming().updatedAt == request.time
+          && isActiveMember(businessId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastSequence', 'lastHash', 'updatedAt']);
+      }
+
+      // Cloud Risk Mitigation Cases
+      match /riskCases/{caseId} {
+        allow get: if isValidId(businessId) && isValidId(caseId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(caseId)
+          && isValidRiskCaseDoc(incoming(), businessId, caseId)
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'accountant', 'stock_manager', 'auditor']);
+        allow update: if isValidId(businessId)
+          && isValidId(caseId)
+          && isValidRiskCaseDoc(incoming(), businessId, caseId)
+          && incoming().businessId == existing().businessId
+          && incoming().riskKey == existing().riskKey
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'accountant', 'stock_manager', 'auditor'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'severity', 'status', 'mitigationNotes',
+            'aiPlanSummary', 'actorUserId', 'actorName', 'updatedAtIso', 'updatedAt'
+          ]);
+      }
+
+      // Owner-Only Encrypted RRA SDC Certificate & API Credentials Vault
+      match /ebmCredentials/{credId} {
+        allow get: if isValidId(businessId) && credId == 'active' && hasRole(businessId, ['owner']);
+        allow list, delete: if false;
+        allow create, update: if isValidId(businessId)
+          && credId == 'active'
+          && hasRole(businessId, ['owner'])
+          && isValidEbmCredentialVaultDoc(incoming(), businessId, credId)
+          && incoming().updatedAt == request.time;
+      }
+    }
+  }
+}
