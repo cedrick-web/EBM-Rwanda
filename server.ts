@@ -581,8 +581,34 @@ async function startServer() {
 
   if (!isProd || !fs.existsSync(distPath)) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
+      plugins: [
+        {
+          name: 'disable-hmr-websocket',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.includes('vite/dist/client/client.mjs')) {
+              const marker = 'const createWebSocketModuleRunnerTransport = (options) => {';
+              if (code.includes(marker)) {
+                return {
+                  code: code.replace(
+                    marker,
+                    'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, disconnect() {}, send() {} });\nconst _unusedCreateWebSocketModuleRunnerTransport = (options) => {'
+                  ),
+                  map: null,
+                };
+              }
+            }
+            return null;
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {

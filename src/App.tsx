@@ -89,6 +89,34 @@ type NavTabId =
   | 'teamSettings'
   | 'specAnalysis';
 
+const VALID_NAV_TABS = new Set<NavTabId>([
+  'overview',
+  'pos',
+  'sales',
+  'products',
+  'inventory',
+  'purchases',
+  'customers',
+  'finance',
+  'ebm',
+  'riskAi',
+  'auditSecurity',
+  'teamSettings',
+  'specAnalysis',
+]);
+
+const LEGACY_NAV_ALIASES: Record<string, NavTabId> = {
+  expenses: 'finance',
+  reports: 'ebm',
+  audit: 'auditSecurity',
+  team: 'teamSettings',
+};
+
+function normalizeNavTab(tab: string): NavTabId {
+  const mapped = LEGACY_NAV_ALIASES[tab] ?? tab;
+  return VALID_NAV_TABS.has(mapped as NavTabId) ? (mapped as NavTabId) : 'overview';
+}
+
 export default function App() {
   const [language, setLanguage] = useState<Language>('rw');
   const [authReady, setAuthReady] = useState(false);
@@ -108,6 +136,9 @@ export default function App() {
   const [syncState, setSyncState] = useState<NetworkSyncState>(() => getSyncStateSnapshot());
 
   const t = getTranslations(language);
+  const navigateTo = useCallback((tab: string) => {
+    setActiveTab(normalizeNavTab(tab));
+  }, []);
 
   useEffect(() => {
     return subscribeSyncState(setSyncState);
@@ -554,7 +585,7 @@ export default function App() {
                 <OverviewView
                   workspace={workspace}
                   language={language}
-                  onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+                  onNavigate={navigateTo}
                   onSelectReceipt={setActiveReceipt}
                 />
               )}
@@ -637,7 +668,7 @@ export default function App() {
                 <RiskAiCenterView
                   workspace={workspace}
                   language={language}
-                  onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+                  onNavigate={navigateTo}
                   onRefresh={() => loadWorkspace(activeBusinessId, effectiveBranchId)}
                 />
               )}
@@ -654,7 +685,7 @@ export default function App() {
               {activeTab === 'specAnalysis' && (
                 <SpecAnalysisView
                   language={language}
-                  onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+                  onNavigate={navigateTo}
                 />
               )}
             </Suspense>
@@ -729,7 +760,7 @@ export default function App() {
           workspace={workspace}
           language={language}
           navItems={navItems.map((n) => ({ id: n.id, label: n.label }))}
-          onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+          onNavigate={navigateTo}
           onSelectReceipt={setActiveReceipt}
         />
       )}
@@ -744,7 +775,7 @@ export default function App() {
             activeView={activeTab}
             activeError={error}
             initialPrompt={aiInitialPrompt}
-            onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+            onNavigate={navigateTo}
           />
         </Suspense>
       )}

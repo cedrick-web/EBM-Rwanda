@@ -129,15 +129,16 @@ export async function askCloudAssistant(params: {
               enum: [
                 'overview',
                 'pos',
-                'products',
-                'purchases',
                 'sales',
+                'products',
+                'inventory',
+                'purchases',
                 'customers',
-                'expenses',
-                'reports',
-                'audit',
-                'team',
+                'finance',
+                'ebm',
                 'riskAi',
+                'auditSecurity',
+                'teamSettings',
               ],
               description: 'Most relevant module tab in the app for resolving this issue.',
             },
@@ -149,11 +150,18 @@ export async function askCloudAssistant(params: {
   );
 
   const parsed = JSON.parse(response.text || '{}') as Partial<AssistantReply>;
+  const legacyMap: Record<string, string> = {
+    expenses: 'finance',
+    reports: 'ebm',
+    audit: 'auditSecurity',
+    team: 'teamSettings',
+  };
+  const rawView = parsed.suggestedView || 'riskAi';
   return {
     answer: parsed.answer || '',
     diagnosis: parsed.diagnosis || '',
     recommendedSteps: Array.isArray(parsed.recommendedSteps) ? parsed.recommendedSteps : [],
-    suggestedView: parsed.suggestedView || 'riskAi',
+    suggestedView: legacyMap[rawView] ?? rawView,
     model: GEMINI_MODEL,
   };
 }
