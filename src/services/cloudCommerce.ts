@@ -642,6 +642,19 @@ export const cloudApi = {
       createdAt: serverTimestamp(),
     });
 
+    const supId = genId('sup');
+    batch.set(doc(db, 'businesses', bizId, 'suppliers', supId), {
+      id: supId,
+      businessId: bizId,
+      name: 'Kigali Wholesale Supply',
+      tin: '',
+      phone: '',
+      email: '',
+      address: 'Kigali, Rwanda',
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+
     const auditItem = sealedAudit.sealedEntries[0];
     batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
       ...auditItem,
@@ -2395,6 +2408,156 @@ export const cloudApi = {
     }
   },
 
+  async updateProduct(
+    workspace: WorkspaceBundle,
+    productId: string,
+    payload: {
+      name: string;
+      nameRw: string;
+      unitCost: number;
+      sellingPrice: number;
+      reorderLevel: number;
+    }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'manage_products')) {
+      throw new Error('FORBIDDEN: Role cannot update products.');
+    }
+    const product = workspace.products.find((p) => p.id === productId);
+    if (!product) throw new Error('PRODUCT_NOT_FOUND');
+
+    const cleanName = payload.name.trim().slice(0, 160);
+    const cleanNameRw = (payload.nameRw.trim() || cleanName).slice(0, 160);
+    if (cleanName.length < 1) throw new Error('PRODUCT_NAME_REQUIRED');
+
+    const nextCost = Math.max(0, roundRwf(payload.unitCost));
+    const nextPrice = Math.max(0, roundRwf(payload.sellingPrice));
+    const nextReorder = Math.max(0, Math.round(payload.reorderLevel));
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: null,
+          action: 'PRODUCT_UPDATED',
+          entityType: 'product',
+          entityId: product.id,
+          severity: nextPrice !== product.sellingPrice || nextCost !== product.unitCost ? 'warning' : 'info',
+          summary: `Updated ${product.sku} (${cleanNameRw}): Cost ${nextCost} RWF, Price ${nextPrice} RWF`,
+          metadataSafe: {
+            sku: product.sku,
+            prevPrice: product.sellingPrice,
+            newPrice: nextPrice,
+            prevCost: product.unitCost,
+            newCost: nextCost,
+            reorderLevel: nextReorder,
+          },
+        },
+      ],
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'businesses', bizId, 'products', product.id), {
+      name: cleanName,
+      nameRw: cleanNameRw,
+      unitCost: nextCost,
+      sellingPrice: nextPrice,
+      reorderLevel: nextReorder,
+      updatedAt: serverTimestamp(),
+    });
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `businesses/${bizId}/products/${productId}`);
+    }
+  },
+
+  async createCategory(
+    workspace: WorkspaceBundle,
+    payload: { name: string; nameRw: string; description?: string }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'manage_products')) {
+      throw new Error('FORBIDDEN: Role cannot create categories.');
+    }
+
+    const cleanName = payload.name.trim().slice(0, 100);
+    const cleanNameRw = (payload.nameRw.trim() || cleanName).slice(0, 100);
+    if (cleanName.length < 1) throw new Error('CATEGORY_NAME_REQUIRED');
+
+    const categoryId = genId('cat');
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: null,
+          action: 'CATEGORY_CREATED',
+          entityType: 'category',
+          entityId: categoryId,
+          severity: 'info',
+          summary: `Created product category ${cleanNameRw} (${cleanName})`,
+          metadataSafe: { name: cleanName, nameRw: cleanNameRw },
+        },
+      ],
+    });
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'businesses', bizId, 'categories', categoryId), {
+      id: categoryId,
+      businessId: bizId,
+      name: cleanName,
+      nameRw: cleanNameRw,
+      description: (payload.description ?? '').trim().slice(0, 240),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/categories/${categoryId}`);
+    }
+  },
+
   async adjustStock(
     workspace: WorkspaceBundle,
     payload: {
@@ -2503,6 +2666,73 @@ export const cloudApi = {
     } catch (err) {
       if (err instanceof Error && err.message === 'NEGATIVE_STOCK_NOT_ALLOWED') throw err;
       handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/inventoryBalances/${balId}`);
+    }
+  },
+
+  async createSupplier(
+    workspace: WorkspaceBundle,
+    payload: { name: string; tin: string; phone: string; email: string; address: string }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'receive_purchase')) {
+      throw new Error('FORBIDDEN: Role cannot register suppliers.');
+    }
+
+    const cleanName = payload.name.trim().slice(0, 140);
+    if (cleanName.length < 2) throw new Error('SUPPLIER_NAME_REQUIRED');
+
+    const supplierId = genId('sup');
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: null,
+          action: 'SUPPLIER_CREATED',
+          entityType: 'supplier',
+          entityId: supplierId,
+          severity: 'info',
+          summary: `Registered supplier ${cleanName}`,
+          metadataSafe: { tin: payload.tin.trim() || null },
+        },
+      ],
+    });
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'businesses', bizId, 'suppliers', supplierId), {
+      id: supplierId,
+      businessId: bizId,
+      name: cleanName,
+      tin: payload.tin.trim().slice(0, 24),
+      phone: payload.phone.trim().slice(0, 40),
+      email: payload.email.trim().slice(0, 200),
+      address: payload.address.trim().slice(0, 240),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/suppliers/${supplierId}`);
     }
   },
 
@@ -3739,6 +3969,88 @@ export const cloudApi = {
       await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `businesses/${bizId}/members/${memberId}`);
+    }
+  },
+
+  async createBranch(
+    workspace: WorkspaceBundle,
+    payload: { name: string; code: string; phone: string; address: string }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'manage_settings')) {
+      throw new Error('FORBIDDEN: Only the business owner can create branches.');
+    }
+
+    const cleanName = payload.name.trim().slice(0, 120);
+    const cleanCode = payload.code.trim().toUpperCase().replace(/[^0-9A-Z_-]/g, '').slice(0, 24);
+    if (cleanName.length < 2 || cleanCode.length < 2) {
+      throw new Error('INVALID_BRANCH_DETAILS');
+    }
+
+    const branchId = genId('br');
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId,
+          action: 'BRANCH_CREATED',
+          entityType: 'branch',
+          entityId: branchId,
+          severity: 'info',
+          summary: `Created branch ${cleanName} (${cleanCode})`,
+          metadataSafe: { name: cleanName, code: cleanCode },
+        },
+      ],
+    });
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'businesses', bizId, 'branches', branchId), {
+      id: branchId,
+      businessId: bizId,
+      name: cleanName,
+      code: cleanCode,
+      phone: payload.phone.trim().slice(0, 40),
+      address: payload.address.trim().slice(0, 240),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+
+    for (const product of workspace.products.slice(0, 400)) {
+      const balId = `${branchId}__${product.id}`;
+      batch.set(doc(db, 'businesses', bizId, 'inventoryBalances', balId), {
+        id: balId,
+        businessId: bizId,
+        branchId,
+        productId: product.id,
+        quantity: 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/branches/${branchId}`);
     }
   },
 

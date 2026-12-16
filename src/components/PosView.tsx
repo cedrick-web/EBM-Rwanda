@@ -382,54 +382,66 @@ export const PosView: React.FC<PosViewProps> = ({
           ))}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {activeProducts.map((product) => {
-            const qty = stockMap.get(product.id) ?? 0;
-            const inCartQty = cartQtyMap.get(product.id) ?? 0;
-            const outOfStock = !workspace.business.allowNegativeStock && qty <= 0;
-            return (
-              <button
-                key={product.id}
-                type="button"
-                disabled={outOfStock}
-                onClick={() => addToCart(product)}
-                className={`text-left p-3.5 rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-                  outOfStock
-                    ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
-                    : inCartQty > 0
-                      ? 'border-emerald-600 bg-emerald-50/40'
-                      : 'border-slate-200 hover:border-emerald-600 hover:bg-emerald-50/30 bg-white'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="text-sm font-semibold text-slate-900 truncate">
-                    {language === 'rw' ? product.nameRw : product.name}
+        {activeProducts.length === 0 ? (
+          <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 bg-slate-50/70 text-xs text-slate-600">
+            {search.trim()
+              ? language === 'rw'
+                ? 'Nta gicuruzwa cyahuye n’ibyo ushakisha.'
+                : 'No products match your search or category filter.'
+              : language === 'rw'
+                ? 'Nta bicuruzwa biraboneka muri iri shami. Bikore muri "Ibicuruzwa" cyangwa wakire ibicuruzwa muri "Ibyaguzwe".'
+                : 'No active products found yet. Add products in the Products tab or receive inventory in Purchases.'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {activeProducts.map((product) => {
+              const qty = stockMap.get(product.id) ?? 0;
+              const inCartQty = cartQtyMap.get(product.id) ?? 0;
+              const outOfStock = !workspace.business.allowNegativeStock && qty <= 0;
+              return (
+                <button
+                  key={product.id}
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={() => addToCart(product)}
+                  className={`text-left p-3.5 rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+                    outOfStock
+                      ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                      : inCartQty > 0
+                        ? 'border-emerald-600 bg-emerald-50/40'
+                        : 'border-slate-200 hover:border-emerald-600 hover:bg-emerald-50/30 bg-white'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-sm font-semibold text-slate-900 truncate">
+                      {language === 'rw' ? product.nameRw : product.name}
+                    </div>
+                    {inCartQty > 0 && (
+                      <span className="font-mono text-xs font-bold text-emerald-700 shrink-0 tabular-nums">
+                        ×{inCartQty}
+                      </span>
+                    )}
                   </div>
-                  {inCartQty > 0 && (
-                    <span className="font-mono text-xs font-bold text-emerald-700 shrink-0 tabular-nums">
-                      ×{inCartQty}
+                  <div className="mt-1 text-xs text-slate-500 font-mono">
+                    {product.sku} · {t.taxCategories[product.taxCategory]}
+                  </div>
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="font-mono text-sm font-bold text-emerald-700 tabular-nums">
+                      {formatRwf(product.sellingPrice)}
                     </span>
-                  )}
-                </div>
-                <div className="mt-1 text-xs text-slate-500 font-mono">
-                  {product.sku} · {t.taxCategories[product.taxCategory]}
-                </div>
-                <div className="mt-3 flex items-center justify-between">
-                  <span className="font-mono text-sm font-bold text-emerald-700 tabular-nums">
-                    {formatRwf(product.sellingPrice)}
-                  </span>
-                  <span
-                    className={`text-xs font-mono tabular-nums ${
-                      qty <= product.reorderLevel ? 'text-amber-700 font-semibold' : 'text-slate-600'
-                    }`}
-                  >
-                    {qty > 0 ? `${qty} ${product.unit}` : t.pos.outOfStock}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                    <span
+                      className={`text-xs font-mono tabular-nums ${
+                        qty <= product.reorderLevel ? 'text-amber-700 font-semibold' : 'text-slate-600'
+                      }`}
+                    >
+                      {qty > 0 ? `${qty} ${product.unit}` : t.pos.outOfStock}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Right: Cart & Rwanda VAT / Local Levy Checkout Summary */}
