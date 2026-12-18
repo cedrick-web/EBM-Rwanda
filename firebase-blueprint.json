@@ -134,6 +134,13 @@
         "reorderLevel": { "type": "number" },
         "taxCategory": { "type": "string", "enum": ["B_VAT_18", "A_EXEMPT", "C_ZERO"] },
         "isActive": { "type": "boolean" },
+        "preferredSupplierId": { "type": "string", "maxLength": 128 },
+        "leadTimeDays": { "type": "number" },
+        "safetyStockDays": { "type": "number" },
+        "targetCoverDays": { "type": "number" },
+        "moq": { "type": "number" },
+        "trackExpiry": { "type": "boolean" },
+        "fifoFefoPolicy": { "type": "string", "enum": ["fifo", "fefo"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -171,7 +178,7 @@
         "quantityDelta": { "type": "number" },
         "balanceAfter": { "type": "number" },
         "unitCostSnapshot": { "type": "number" },
-        "sourceType": { "type": "string", "enum": ["sale", "purchase", "adjustment", "void", "opening"] },
+        "sourceType": { "type": "string", "enum": ["sale", "purchase", "adjustment", "void", "opening", "transfer"] },
         "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
         "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -197,6 +204,11 @@
         "email": { "type": "string", "maxLength": 200 },
         "address": { "type": "string", "maxLength": 240 },
         "isActive": { "type": "boolean" },
+        "leadTimeDays": { "type": "number" },
+        "reliabilityScore": { "type": "number" },
+        "qualityRating": { "type": "number" },
+        "moqDefault": { "type": "number" },
+        "paymentTerms": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "name", "isActive", "createdAt"]
@@ -443,6 +455,126 @@
         "id", "businessId", "status", "deviceType", "endpointUrl", "apiKeyMasked",
         "certFingerprint", "encryptedPayload", "verifiedAt", "updatedByUid", "updatedAt"
       ]
+    },
+    "InventoryBatchDoc": {
+      "title": "InventoryBatchDoc",
+      "description": "Lot/batch expiry and FIFO/FEFO inventory tracking record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "quantityReceived": { "type": "number" },
+        "quantityRemaining": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "receivedAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "expiryDateIso": { "type": "string", "maxLength": 64 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "sourcePurchaseId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "exhausted", "expired", "disposed"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "branchId", "productId", "batchNumber",
+        "quantityReceived", "quantityRemaining", "unitCost", "receivedAtIso",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "InventoryAlertDoc": {
+      "title": "InventoryAlertDoc",
+      "description": "Smart inventory intelligence alert acknowledgement & resolution state",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "alertKey": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "alertType": { "type": "string", "enum": ["low_stock", "stockout_predicted", "overstock", "dead_stock", "expiry_risk", "movement_anomaly"] },
+        "priority": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "resolved"] },
+        "productId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "metricValueRwf": { "type": "number" },
+        "actionNotes": { "type": "string", "maxLength": 1000 },
+        "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "alertKey", "alertType", "priority", "status",
+        "title", "summary", "metricValueRwf", "actorUserId", "actorName",
+        "updatedAtIso", "updatedAt"
+      ]
+    },
+    "StockTransferDoc": {
+      "title": "StockTransferDoc",
+      "description": "Human-approved inter-branch/warehouse stock transfer record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromBranchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toBranchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "quantity": { "type": "number" },
+        "estimatedTransferCostRwf": { "type": "number" },
+        "netSavingsRwf": { "type": "number" },
+        "status": { "type": "string", "enum": ["suggested", "approved", "completed", "cancelled"] },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requestedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "approvedByName": { "type": "string", "maxLength": 120 },
+        "completedAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "fromBranchId", "toBranchId", "productId", "productName",
+        "quantity", "estimatedTransferCostRwf", "netSavingsRwf", "status", "reason",
+        "requestedByUid", "requestedByName", "createdAt", "updatedAt"
+      ]
+    },
+    "SaleReturnDoc": {
+      "title": "SaleReturnDoc",
+      "description": "Append-only EBM v2.1 partial item return & credit note record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originalReceiptNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "creditNoteNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "refundMethod": { "type": "string", "enum": ["cash", "mtn_momo", "airtel_money", "card", "bank_transfer", "credit"] },
+        "refundSubtotal": { "type": "number" },
+        "refundVat": { "type": "number" },
+        "refundLevy": { "type": "number" },
+        "refundTotal": { "type": "number" },
+        "refundCogs": { "type": "number" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "items": { "type": "array" },
+        "ebmSignature": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "ebmInternalData": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "qrPayload": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "actorUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "businessId", "branchId", "saleId", "originalReceiptNumber", "creditNoteNumber",
+        "refundMethod", "refundSubtotal", "refundVat", "refundLevy", "refundTotal", "refundCogs",
+        "reason", "items", "ebmSignature", "ebmInternalData", "qrPayload", "actorUserId",
+        "actorName", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -529,6 +661,22 @@
     "/businesses/{businessId}/ebmCredentials/{credId}": {
       "schema": { "$ref": "#/entities/EbmCredentialVaultDoc" },
       "description": "Owner-only AES-256-GCM encrypted RRA SDC certificate & API credentials vault"
+    },
+    "/businesses/{businessId}/inventoryBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/InventoryBatchDoc" },
+      "description": "Batch and expiry records supporting FIFO/FEFO inventory intelligence"
+    },
+    "/businesses/{businessId}/inventoryAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/InventoryAlertDoc" },
+      "description": "Smart inventory alert acknowledgment and resolution records"
+    },
+    "/businesses/{businessId}/stockTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransferDoc" },
+      "description": "Human-approved inter-warehouse/branch stock transfers"
+    },
+    "/businesses/{businessId}/saleReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/SaleReturnDoc" },
+      "description": "Append-only EBM v2.1 partial item returns and credit notes"
     }
   }
 }

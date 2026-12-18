@@ -35,6 +35,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [unitCost, setUnitCost] = useState(String(workspace.products[0]?.unitCost ?? 1000));
   const [referenceNumber, setReferenceNumber] = useState('');
   const [status, setStatus] = useState<'draft' | 'received'>('received');
+  const [batchNumber, setBatchNumber] = useState('');
+  const [expiryDateIso, setExpiryDateIso] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -45,6 +47,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     phone: '',
     email: '',
     address: '',
+    leadTimeDays: '3',
+    paymentTerms: 'Cash / MoMo',
   });
 
   useEffect(() => {
@@ -113,11 +117,15 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             productId: productId || workspace.products[0].id,
             quantity: Number(quantity),
             unitCost: Number(unitCost),
+            batchNumber: status === 'received' && batchNumber.trim() ? batchNumber.trim() : undefined,
+            expiryDateIso: status === 'received' && expiryDateIso ? expiryDateIso : null,
           },
         ],
       });
       setModalOpen(false);
       setReferenceNumber('');
+      setBatchNumber('');
+      setExpiryDateIso('');
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : language === 'rw' ? 'Kwakira ibicuruzwa byanze.' : 'Purchase failed');
@@ -131,9 +139,20 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     setError(null);
     setSubmitting(true);
     try {
-      await cloudApi.createSupplier(workspace, supplierForm);
+      await cloudApi.createSupplier(workspace, {
+        ...supplierForm,
+        leadTimeDays: Number(supplierForm.leadTimeDays || 3),
+      });
       setSupplierModalOpen(false);
-      setSupplierForm({ name: '', tin: '', phone: '', email: '', address: '' });
+      setSupplierForm({
+        name: '',
+        tin: '',
+        phone: '',
+        email: '',
+        address: '',
+        leadTimeDays: '3',
+        paymentTerms: 'Cash / MoMo',
+      });
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : language === 'rw' ? 'Ntibyashobotse kwandikisha ugemura.' : 'Unable to register supplier');
@@ -487,6 +506,35 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </select>
               </div>
             </div>
+            {status === 'received' && (
+              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+                <div>
+                  <label htmlFor="pur-batch" className="block font-medium text-slate-700 mb-1">
+                    {language === 'rw' ? 'Nimero ya Batch (Si itegeko)' : 'Batch / Lot # (Optional)'}
+                  </label>
+                  <input
+                    id="pur-batch"
+                    type="text"
+                    value={batchNumber}
+                    onChange={(e) => setBatchNumber(e.target.value)}
+                    placeholder="LOT-2026-A"
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pur-expiry" className="block font-medium text-slate-700 mb-1">
+                    {language === 'rw' ? 'Itariki yo Kurangira' : 'Expiry Date'}
+                  </label>
+                  <input
+                    id="pur-expiry"
+                    type="date"
+                    value={expiryDateIso}
+                    onChange={(e) => setExpiryDateIso(e.target.value)}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -587,6 +635,35 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 placeholder="Nyabugogo, Kigali"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg"
               />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="sup-lead" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'Iminsi yo Kugeza (Lead Time)' : 'Lead Time (Days)'}
+                </label>
+                <input
+                  id="sup-lead"
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={supplierForm.leadTimeDays}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, leadTimeDays: e.target.value })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="sup-terms" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'Uko Yishyurwa' : 'Payment Terms'}
+                </label>
+                <input
+                  id="sup-terms"
+                  type="text"
+                  value={supplierForm.paymentTerms}
+                  onChange={(e) => setSupplierForm({ ...supplierForm, paymentTerms: e.target.value })}
+                  placeholder="Net 14 / MoMo"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

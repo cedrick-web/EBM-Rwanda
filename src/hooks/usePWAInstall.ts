@@ -20,10 +20,18 @@ function detectIosSafari(): boolean {
   return isIos && isWebKit;
 }
 
+function detectMobileBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    window.navigator.userAgent
+  );
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(isRunningStandalone);
   const [isIosSafari] = useState<boolean>(detectIosSafari);
+  const [isMobileBrowser] = useState<boolean>(detectMobileBrowser);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -34,11 +42,17 @@ export function usePWAInstall() {
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
+    const mq = window.matchMedia?.('(display-mode: standalone)');
+    const handleDisplayMode = () => {
+      setIsInstalled(isRunningStandalone());
+    };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
+    mq?.addEventListener?.('change', handleDisplayMode);
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      mq?.removeEventListener?.('change', handleDisplayMode);
     };
   }, []);
 
@@ -56,6 +70,7 @@ export function usePWAInstall() {
   return {
     canInstallNatively: Boolean(deferredPrompt) && !isInstalled,
     isIosInstallGuideAvailable: isIosSafari && !isInstalled,
+    isMobileGuideAvailable: isMobileBrowser && !isInstalled,
     isInstalled,
     promptInstall,
   };

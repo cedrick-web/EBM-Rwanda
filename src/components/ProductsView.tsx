@@ -57,6 +57,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     unitCost: '0',
     sellingPrice: '0',
     reorderLevel: '5',
+    leadTimeDays: '2',
+    moq: '1',
+    trackExpiry: false,
+    fifoFefoPolicy: 'fifo' as 'fifo' | 'fefo',
   });
 
   const [catForm, setCatForm] = useState({
@@ -103,6 +107,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       unitCost: String(product.unitCost),
       sellingPrice: String(product.sellingPrice),
       reorderLevel: String(product.reorderLevel),
+      leadTimeDays: String(product.leadTimeDays ?? 2),
+      moq: String(product.moq ?? 1),
+      trackExpiry: Boolean(product.trackExpiry),
+      fifoFefoPolicy: product.fifoFefoPolicy ?? 'fifo',
     });
   };
 
@@ -159,6 +167,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         unitCost: Number(editForm.unitCost),
         sellingPrice: Number(editForm.sellingPrice),
         reorderLevel: Number(editForm.reorderLevel),
+        leadTimeDays: Number(editForm.leadTimeDays || 2),
+        moq: Number(editForm.moq || 1),
+        trackExpiry: editForm.trackExpiry,
+        fifoFefoPolicy: editForm.fifoFefoPolicy,
       });
       setEditingProduct(null);
       await onRefresh();
@@ -656,18 +668,80 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 />
               </div>
             </div>
-            <div>
-              <label htmlFor="edit-prd-reorder" className="block font-medium text-slate-700 mb-1">
-                {language === 'rw' ? 'Umubare wo Gutabaza' : 'Reorder Level'}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="edit-prd-reorder" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'Umubare wo Gutabaza' : 'Reorder Level'}
+                </label>
+                <input
+                  id="edit-prd-reorder"
+                  type="number"
+                  min={0}
+                  value={editForm.reorderLevel}
+                  onChange={(e) => setEditForm({ ...editForm, reorderLevel: e.target.value })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="edit-prd-lead" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'Iminsi yo Kugeza' : 'Lead Time (d)'}
+                </label>
+                <input
+                  id="edit-prd-lead"
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={editForm.leadTimeDays}
+                  onChange={(e) => setEditForm({ ...editForm, leadTimeDays: e.target.value })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="edit-prd-moq" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'MOQ yo Kurangura' : 'Min Order (MOQ)'}
+                </label>
+                <input
+                  id="edit-prd-moq"
+                  type="number"
+                  min={1}
+                  value={editForm.moq}
+                  onChange={(e) => setEditForm({ ...editForm, moq: e.target.value })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <label className="flex items-center gap-2 text-slate-700 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editForm.trackExpiry}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      trackExpiry: e.target.checked,
+                      fifoFefoPolicy: e.target.checked ? 'fefo' : editForm.fifoFefoPolicy,
+                    })
+                  }
+                  className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                />
+                <span>{language === 'rw' ? 'Kurikirana itariki yo kurangira' : 'Track batch expiry'}</span>
               </label>
-              <input
-                id="edit-prd-reorder"
-                type="number"
-                min={0}
-                value={editForm.reorderLevel}
-                onChange={(e) => setEditForm({ ...editForm, reorderLevel: e.target.value })}
-                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-              />
+              <div>
+                <label htmlFor="edit-prd-policy" className="block font-medium text-slate-700 mb-1">
+                  {language === 'rw' ? 'Uburyo bwo Gusohora Stock' : 'Rotation Policy'}
+                </label>
+                <select
+                  id="edit-prd-policy"
+                  value={editForm.fifoFefoPolicy}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, fifoFefoPolicy: e.target.value as 'fifo' | 'fefo' })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="fifo">FIFO (First In First Out)</option>
+                  <option value="fefo">FEFO (First Expired First Out)</option>
+                </select>
+              </div>
             </div>
             <div
               className={`p-2.5 rounded-lg border font-mono flex items-center justify-between ${

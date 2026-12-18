@@ -45,5 +45,47 @@
   }
   body {
     background: #ffffff !important;
+    margin: 0 !important;
+  }
+  body:has([data-print-sheet="receipt"]) main,
+  body:has([data-print-sheet="receipt"]) aside,
+  body:has([data-print-sheet="receipt"]) header,
+  body:has([data-print-sheet="receipt"]) nav {
+    display: none !important;
+  }
+  body:has([data-print-sheet="zreport"]) .zreport-hide-sibling,
+  body:has([data-print-sheet="zreport"]) aside,
+  body:has([data-print-sheet="zreport"]) header,
+  body:has([data-print-sheet="zreport"]) nav {
+    display: none !important;
+  }
+  body:has([data-print-sheet]) [data-print-backdrop="true"] {
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+  body:has([data-print-sheet]) [data-print-card="true"] {
+    border: none !important;
+    box-shadow: none !important;
+    max-width: none !important;
+    width: auto !important;
+    margin: 0 auto !important;
+  }
+  [data-thermal-width="58mm"] {
+    width: 58mm !important;
+    max-width: 58mm !important;
+    padding: 3mm !important;
+    font-size: 10px !important;
+    line-height: 1.25 !important;
+  }
+  [data-thermal-width="80mm"] {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    padding: 4mm !important;
+    font-size: 11px !important;
+    line-height: 1.3 !important;
   }
 }
+

@@ -130,6 +130,20 @@ test('applyOptimisticSaleToBalances deducts stock only for matching branch', () 
 test('isNetworkUnavailableError distinguishes offline outages from RBAC and stock errors', () => {
   assert.equal(isNetworkUnavailableError(new TypeError('Failed to fetch'), true), true);
   assert.equal(isNetworkUnavailableError(new Error('auth/network-request-failed'), true), true);
+  assert.equal(
+    isNetworkUnavailableError(
+      Object.assign(new Error('The operation could not be completed'), { code: 'unavailable' }),
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isNetworkUnavailableError(
+      new Error('Could not reach Cloud Firestore backend. Connection failed 1 times.'),
+      true
+    ),
+    true
+  );
   assert.equal(isNetworkUnavailableError(new Error('Any error'), false), true);
   assert.equal(
     isNetworkUnavailableError(new Error('INSUFFICIENT_STOCK:Ikawa ya Gorilla:2'), true),
@@ -141,6 +155,13 @@ test('isNetworkUnavailableError distinguishes offline outages from RBAC and stoc
   );
   assert.equal(
     isNetworkUnavailableError(new Error('Missing or insufficient permissions.'), true),
+    false
+  );
+  assert.equal(
+    isNetworkUnavailableError(
+      Object.assign(new Error('The operation could not be completed'), { code: 'permission-denied' }),
+      true
+    ),
     false
   );
 });

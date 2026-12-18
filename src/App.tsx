@@ -18,6 +18,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Sparkles,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
@@ -55,6 +56,11 @@ const FinanceView = lazy(() =>
 const InventoryView = lazy(() =>
   import('./components/InventoryView').then((m) => ({ default: m.InventoryView }))
 );
+const InventoryIntelligenceView = lazy(() =>
+  import('./components/InventoryIntelligenceView').then((m) => ({
+    default: m.InventoryIntelligenceView,
+  }))
+);
 const ProductsView = lazy(() =>
   import('./components/ProductsView').then((m) => ({ default: m.ProductsView }))
 );
@@ -80,6 +86,7 @@ type NavTabId =
   | 'sales'
   | 'products'
   | 'inventory'
+  | 'inventoryIntelligence'
   | 'purchases'
   | 'customers'
   | 'finance'
@@ -95,6 +102,7 @@ const VALID_NAV_TABS = new Set<NavTabId>([
   'sales',
   'products',
   'inventory',
+  'inventoryIntelligence',
   'purchases',
   'customers',
   'finance',
@@ -186,8 +194,16 @@ export default function App() {
   useEffect(() => {
     if (!workspace || !activeBusinessId) return;
     const pendingForBiz = syncState.pendingByBusiness[activeBusinessId] ?? 0;
-    if (syncState.online && pendingForBiz > 0 && syncState.phase !== 'syncing') {
+    if (!syncState.online || pendingForBiz <= 0) return;
+    if (syncState.phase === 'pending') {
       void handleSyncOfflineQueue();
+      return;
+    }
+    if (syncState.phase === 'error') {
+      const retryTimer = window.setTimeout(() => {
+        void handleSyncOfflineQueue();
+      }, 2500);
+      return () => window.clearTimeout(retryTimer);
     }
   }, [
     syncState.online,
@@ -275,6 +291,7 @@ export default function App() {
       { id: 'customers', label: t.nav.customers, icon: Users, group: 'commerce', perm: 'manage_customers' },
       { id: 'products', label: t.nav.products, icon: Package, group: 'operations', perm: 'view_dashboard' },
       { id: 'inventory', label: t.nav.inventory, icon: Boxes, group: 'operations', perm: 'view_dashboard' },
+      { id: 'inventoryIntelligence', label: t.nav.inventoryIntelligence, icon: TrendingUp, group: 'operations', perm: 'view_dashboard' },
       { id: 'purchases', label: t.nav.purchases, icon: ShoppingBag, group: 'operations', perm: 'receive_purchase' },
       { id: 'finance', label: t.nav.finance, icon: Landmark, group: 'operations', perm: 'manage_cash_sessions' },
       { id: 'ebm', label: t.nav.ebm, icon: ClipboardCheck, group: 'governance', perm: 'view_ebm' },
@@ -451,18 +468,18 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="no-print bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <header className="no-print bg-white border-b border-slate-200 px-2.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               aria-label="Open menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 shrink-0"
+              className="lg:hidden p-1.5 sm:p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 shrink-0"
             >
               <Menu className="w-4 h-4" />
             </button>
             {workspace && (
-              <div className="flex items-center gap-2 text-xs min-w-0">
+              <div className="flex items-center gap-2 text-xs min-w-0 flex-1">
                 <Building2 className="w-4 h-4 text-slate-400 shrink-0 hidden sm:block" />
                 <label htmlFor="branch-select" className="sr-only">
                   {t.branchLabel}
@@ -475,7 +492,7 @@ export default function App() {
                     setSelectedBranchId(next);
                     void loadWorkspace(activeBusinessId, next);
                   }}
-                  className="px-2 sm:px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 max-w-[130px] sm:max-w-[200px] truncate"
+                  className="px-1.5 sm:px-2.5 py-1 sm:py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 w-full min-w-0 max-w-[110px] sm:max-w-[200px] truncate"
                 >
                   {workspace.branches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -487,12 +504,12 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
             {workspace && (
               <button
                 type="button"
                 onClick={() => setQuickJumpOpen(true)}
-                className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs text-slate-600 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="p-1.5 sm:px-2.5 sm:py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs text-slate-600 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 title={`${t.quickJump.buttonLabel} (Ctrl+K)`}
                 aria-label={t.quickJump.buttonLabel}
               >
@@ -506,6 +523,7 @@ export default function App() {
               syncState={syncState}
               businessPendingCount={businessPendingCount}
               onSyncNow={handleSyncOfflineQueue}
+              compactMobile
             />
             <PWAInstallButton language={language} />
             {workspace && hasPermission(workspace.user.role, 'use_ai_assistant') && (
@@ -515,7 +533,7 @@ export default function App() {
                   setAiInitialPrompt(null);
                   setAiDrawerOpen(true);
                 }}
-                className="px-2.5 sm:px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="px-2 sm:px-3 py-1 sm:py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0"
                 title={t.riskAi.openAssistant}
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
@@ -523,11 +541,11 @@ export default function App() {
                 <span className="sm:hidden">AI</span>
               </button>
             )}
-            <div className="flex items-center gap-0.5 sm:gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 bg-slate-100 rounded-lg shrink-0">
               <button
                 type="button"
                 onClick={() => handleLanguageChange('rw')}
-                className={`px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-1.5 sm:px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   language === 'rw' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                 }`}
               >
@@ -536,7 +554,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleLanguageChange('en')}
-                className={`px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-1.5 sm:px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   language === 'en' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                 }`}
               >
@@ -629,6 +647,16 @@ export default function App() {
                   workspace={workspace}
                   language={language}
                   selectedBranchId={effectiveBranchId}
+                  onNavigate={navigateTo}
+                  onRefresh={() => loadWorkspace(activeBusinessId, effectiveBranchId)}
+                />
+              )}
+              {activeTab === 'inventoryIntelligence' && (
+                <InventoryIntelligenceView
+                  workspace={workspace}
+                  language={language}
+                  selectedBranchId={effectiveBranchId}
+                  onNavigate={navigateTo}
                   onRefresh={() => loadWorkspace(activeBusinessId, effectiveBranchId)}
                 />
               )}
@@ -749,6 +777,7 @@ export default function App() {
           sale={activeReceipt}
           business={workspace.business}
           language={language}
+          saleReturns={workspace.saleReturns ?? []}
           onClose={() => setActiveReceipt(null)}
         />
       )}

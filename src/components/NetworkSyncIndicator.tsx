@@ -17,6 +17,7 @@ interface NetworkSyncIndicatorProps {
   syncState: NetworkSyncState;
   businessPendingCount: number;
   onSyncNow?: () => Promise<void>;
+  compactMobile?: boolean;
 }
 
 export const NetworkSyncIndicator: React.FC<NetworkSyncIndicatorProps> = ({
@@ -24,6 +25,7 @@ export const NetworkSyncIndicator: React.FC<NetworkSyncIndicatorProps> = ({
   syncState,
   businessPendingCount,
   onSyncNow,
+  compactMobile = false,
 }) => {
   const t = getTranslations(language);
   const [open, setOpen] = useState(false);
@@ -99,7 +101,7 @@ export const NetworkSyncIndicator: React.FC<NetworkSyncIndicatorProps> = ({
         aria-label={t.network.ariaLabel}
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className={`px-2.5 py-1.5 border rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${badgeTone}`}
+        className={`px-2 sm:px-2.5 py-1 sm:py-1.5 border rounded-lg text-xs font-medium inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition-colors ${badgeTone}`}
       >
         {isOffline ? (
           <CloudOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -114,7 +116,9 @@ export const NetworkSyncIndicator: React.FC<NetworkSyncIndicatorProps> = ({
         )}
 
         <span className="hidden md:inline">{statusTextFull}</span>
-        <span className="md:hidden">{statusTextShort}</span>
+        <span className={compactMobile ? 'hidden sm:inline md:hidden' : 'md:hidden'}>
+          {statusTextShort}
+        </span>
 
         <span
           data-testid="offline-queue-count"

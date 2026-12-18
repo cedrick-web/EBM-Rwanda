@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Plus, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Plus, Search, TrendingUp } from 'lucide-react';
 import { getTranslations } from '../domain/i18n';
 import { formatKigaliDateTime, formatRwf } from '../domain/money';
 import { hasPermission } from '../domain/security';
@@ -11,6 +11,7 @@ interface InventoryViewProps {
   workspace: WorkspaceBundle;
   language: Language;
   selectedBranchId: string;
+  onNavigate?: (tab: string) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -20,6 +21,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   workspace,
   language,
   selectedBranchId,
+  onNavigate,
   onRefresh,
 }) => {
   const t = getTranslations(language);
@@ -126,19 +128,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               : 'Every stock change creates an immutable movement entry with actor, branch, and reason.'}
           </p>
         </div>
-        {canAdjust && (
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setModalOpen(true);
-            }}
-            className="px-3.5 py-2 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg flex items-center gap-1.5 self-start sm:self-auto"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {language === 'rw' ? 'Hindura Ububiko' : 'Adjust Stock'}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('inventoryIntelligence')}
+              className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-lg flex items-center gap-1.5"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-700" />
+              <span>{t.nav.inventoryIntelligence}</span>
+            </button>
+          )}
+          {canAdjust && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setModalOpen(true);
+              }}
+              className="px-3.5 py-2 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {language === 'rw' ? 'Hindura Ububiko' : 'Adjust Stock'}
+            </button>
+          )}
+        </div>
       </div>
 
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">

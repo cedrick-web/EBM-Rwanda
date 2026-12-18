@@ -11,6 +11,7 @@ import type {
   Product,
   Sale,
   SaleItem,
+  SplitPaymentAllocation,
   UserProfile,
 } from './types';
 
@@ -26,6 +27,7 @@ export interface QueuedSalePayload {
   customerId: string | null;
   paymentMethod: PaymentMethod;
   paymentReference: string | null;
+  splitPayments?: SplitPaymentAllocation[];
   discountTotal: number;
   localLevyRate: number;
   idempotencyKey: string;
@@ -57,7 +59,11 @@ export interface NetworkSyncState {
 export function isNetworkUnavailableError(err: unknown, isNavigatorOnline?: boolean): boolean {
   if (isNavigatorOnline === false) return true;
   const raw = err instanceof Error ? err.message : String(err ?? '');
-  const lower = raw.toLowerCase();
+  const errCode =
+    typeof err === 'object' && err !== null && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const lower = `${errCode} ${raw}`.toLowerCase();
 
   // Never treat business validation, stock rules, or Firestore RBAC permissions as offline
   const nonOfflineMarkers = [
@@ -81,12 +87,15 @@ export function isNetworkUnavailableError(err: unknown, isNavigatorOnline?: bool
     'networkerror',
     'network request failed',
     'network-request-failed',
+    'could not reach cloud firestore backend',
+    'the operation could not be completed',
     'the client is offline',
     'client is offline',
     'offline',
     'err_internet_disconnected',
     'load failed',
     'unavailable',
+    'deadline-exceeded',
     'fetch_error',
     'timeout',
   ];
@@ -206,6 +215,9 @@ export function createOfflineQueuedSale(params: {
       },
       encryptedPayloadDigest: 'queued_offline',
       syncStatus: 'queued_offline',
+      ...(params.payload.splitPayments && params.payload.splitPayments.length > 0
+        ? { splitPayments: params.payload.splitPayments }
+        : {}),
     },
     voidReason: null,
     voidedByName: null,

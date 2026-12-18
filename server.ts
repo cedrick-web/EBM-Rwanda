@@ -26,7 +26,12 @@ import type {
   TaxCategory,
   TaxMode,
 } from './src/domain/types';
-import { askCloudAssistant, generateRiskMitigation, getAiStatus } from './server/ai';
+import {
+  askCloudAssistant,
+  askInventoryAssistant,
+  generateRiskMitigation,
+  getAiStatus,
+} from './server/ai';
 import { encryptField, getCryptoStatus, sha256Hex, signEbmPayload } from './server/crypto';
 
 const GENESIS_HASH = 'GENESIS_000000000000000000000000000000000000000000000000000000000000';
@@ -567,6 +572,45 @@ async function startServer() {
       res.json({ plan });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Cloud AI risk planner error.';
+      if (msg.startsWith('GEMINI_API_KEY_MISSING')) {
+        sendError(res, 503, 'AI_UNCONFIGURED', msg);
+        return;
+      }
+      sendError(res, 502, 'AI_GATEWAY_ERROR', msg);
+    }
+  });
+
+  // Grounded AI Inventory Intelligence Assistant (Gemini 4 Hydrogen)
+  app.post('/api/ai/inventory-assistant', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    const body = req.body as {
+      lang?: Language;
+      question?: string;
+      businessName?: string;
+      branchScopeLabel?: string;
+      inventoryDigest?: Record<string, unknown>;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    };
+    const question = typeof body.question === 'string' ? body.question.trim() : '';
+    if (question.length < 2 || question.length > 1500) {
+      sendError(res, 400, 'INVALID_QUESTION', 'Question must be between 2 and 1500 characters.');
+      return;
+    }
+    if (!body.inventoryDigest || typeof body.inventoryDigest !== 'object') {
+      sendError(res, 400, 'INVALID_DIGEST', 'Workspace inventory digest is required.');
+      return;
+    }
+    try {
+      const reply = await askInventoryAssistant({
+        lang: body.lang === 'en' ? 'en' : 'rw',
+        question,
+        businessName: (body.businessName || 'Rwanda Business').slice(0, 120),
+        branchScopeLabel: (body.branchScopeLabel || 'All Accessible Branches').slice(0, 120),
+        inventoryDigest: body.inventoryDigest,
+        history: Array.isArray(body.history) ? body.history : [],
+      });
+      res.json({ reply });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Inventory AI assistant error.';
       if (msg.startsWith('GEMINI_API_KEY_MISSING')) {
         sendError(res, 503, 'AI_UNCONFIGURED', msg);
         return;

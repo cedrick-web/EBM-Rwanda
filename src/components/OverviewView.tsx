@@ -231,13 +231,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <h2 className="font-display text-sm font-semibold text-slate-900">
                 {t.overview.lowStockAlert}
               </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('inventory')}
-                className="text-xs font-medium text-emerald-700 hover:text-emerald-800"
-              >
-                {t.nav.inventory}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('inventoryIntelligence')}
+                  className="text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                >
+                  {t.nav.inventoryIntelligence}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('inventory')}
+                  className="text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                >
+                  {t.nav.inventory}
+                </button>
+              </div>
             </div>
             {lowStockProducts.length === 0 ? (
               <p className="text-xs text-slate-500">

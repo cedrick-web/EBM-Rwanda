@@ -22,6 +22,7 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
+      experimentalForceLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId
   );
@@ -93,11 +94,18 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration or network connectivity.');
+    if (
+      error instanceof Error &&
+      (error.message.includes('the client is offline') ||
+        (error as { code?: unknown }).code === 'unavailable')
+    ) {
+      console.warn(
+        'Cloud Firestore backend temporarily unreachable; operating from local persistent cache.'
+      );
     }
   }
 }

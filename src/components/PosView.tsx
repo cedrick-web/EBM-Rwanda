@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   Building2,
+  Camera,
   CreditCard,
   FileCheck2,
   Minus,
@@ -13,6 +14,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { getTranslations } from '../domain/i18n';
 import {
@@ -22,8 +24,14 @@ import {
   formatRwf,
   roundRwf,
 } from '../domain/money';
+import {
+  computeBranchTopProducts,
+  validateAndSummarizeSplitPayments,
+  type ValidatedSplitPayments,
+} from '../domain/posAdvanced';
 import type { Language, PaymentMethod, Product, Sale } from '../domain/types';
 import { cloudApi, type WorkspaceBundle } from '../services/cloudCommerce';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { InfoTooltip } from './InfoTooltip';
 
 interface PosViewProps {
@@ -46,6 +54,13 @@ interface HeldCart {
   discountInput: string;
   items: Array<{ productId: string; quantity: number }>;
   totalEstimate: number;
+}
+
+interface SplitRow {
+  id: string;
+  method: PaymentMethod;
+  amount: string;
+  reference: string;
 }
 
 function getHeldCartStorageKey(businessId: string, branchId: string): string {
@@ -96,8 +111,13 @@ export const PosView: React.FC<PosViewProps> = ({
   const [categoryId, setCategoryId] = useState<string>('all');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [customerId, setCustomerId] = useState<string>('');
+  const [paymentMode, setPaymentMode] = useState<'single' | 'split'>('single');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [paymentReference, setPaymentReference] = useState('');
+  const [splitRows, setSplitRows] = useState<SplitRow[]>([
+    { id: 'sp_1', method: 'cash', amount: '', reference: '' },
+    { id: 'sp_2', method: 'mtn_momo', amount: '', reference: '' },
+  ]);
   const [discountInput, setDiscountInput] = useState('0');
   const [localLevyRate, setLocalLevyRate] = useState<number>(() =>
     clampLocalLevyRate(workspace.business.localLevyRate)
@@ -106,6 +126,7 @@ export const PosView: React.FC<PosViewProps> = ({
   const [heldCarts, setHeldCarts] = useState<HeldCart[]>(() =>
     loadHeldCarts(workspace.business.id, selectedBranchId)
   );
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,6 +166,17 @@ export const PosView: React.FC<PosViewProps> = ({
     return map;
   }, [workspace.inventoryBalances, selectedBranchId]);
 
+  const topFavorites = useMemo(
+    () =>
+      computeBranchTopProducts(
+        workspace.products,
+        workspace.allBranchSales ?? workspace.sales,
+        selectedBranchId,
+        6
+      ),
+    [workspace.products, workspace.allBranchSales, workspace.sales, selectedBranchId]
+  );
+
   const activeProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return workspace.products.filter((p) => {
@@ -180,6 +212,24 @@ export const PosView: React.FC<PosViewProps> = ({
       }
       return [...prev, { product, quantity: 1 }];
     });
+  };
+
+  const handleDetectedBarcode = (rawCode: string) => {
+    const q = rawCode.trim().toLowerCase();
+    if (!q) return;
+    const exact = workspace.products.find(
+      (p) => p.isActive && (p.barcode.toLowerCase() === q || p.sku.toLowerCase() === q)
+    );
+    if (exact) {
+      addToCart(exact);
+    } else {
+      setSearch(rawCode);
+      setError(
+        language === 'rw'
+          ? `Nta gicuruzwa gifite barcode/SKU "${rawCode}".`
+          : `No active product matches barcode/SKU "${rawCode}".`
+      );
+    }
   };
 
   const updateQty = (productId: string, delta: number) => {
@@ -227,6 +277,60 @@ export const PosView: React.FC<PosViewProps> = ({
     return map;
   }, [cart]);
 
+  const preview = useMemo(() => {
+    return calculateCheckoutTaxSummary({
+      items: cart.map((line) => ({
+        quantity: line.quantity,
+        unitPrice: line.product.sellingPrice,
+        unitCostSnapshot: line.product.unitCost,
+        taxCategory: line.product.taxCategory,
+      })),
+      discountTotal: Number(discountInput) || 0,
+      taxMode: workspace.business.taxMode,
+      localLevyRate,
+    });
+  }, [cart, discountInput, workspace.business.taxMode, localLevyRate]);
+
+  const splitEvaluation = useMemo<{
+    valid: ValidatedSplitPayments | null;
+    errorText: string | null;
+    enteredTotal: number;
+    remainingDue: number;
+  }>(() => {
+    if (paymentMode !== 'split') {
+      return { valid: null, errorText: null, enteredTotal: 0, remainingDue: 0 };
+    }
+    const allocations = splitRows.map((row) => ({
+      method: row.method,
+      amount: roundRwf(Number(row.amount) || 0),
+      reference: row.reference.trim() || null,
+    }));
+    const enteredTotal = allocations.reduce((s, r) => s + Math.max(0, r.amount), 0);
+    const remainingDue = Math.max(0, preview.totalPayable - enteredTotal);
+    try {
+      const valid = validateAndSummarizeSplitPayments({
+        allocations,
+        totalPayable: preview.totalPayable,
+        hasCustomer: Boolean(customerId),
+      });
+      return { valid, errorText: null, enteredTotal, remainingDue: 0 };
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      let errorText = t.posAdvanced.splitRemainingDue;
+      if (code === 'CUSTOMER_REQUIRED_FOR_CREDIT') {
+        errorText = t.posAdvanced.splitCreditRequiresCustomer;
+      } else if (code === 'SPLIT_OVERPAYMENT_EXCEEDS_CASH') {
+        errorText = t.posAdvanced.splitInvalidNonCashOverpay;
+      } else if (code.startsWith('SPLIT_PAYMENT_SHORTFALL:')) {
+        const diff = Number(code.split(':')[1] ?? 0);
+        errorText = `${t.posAdvanced.splitRemainingDue}: ${formatRwf(diff)}`;
+      } else if (code === 'SPLIT_PAYMENT_EMPTY') {
+        errorText = `${t.posAdvanced.splitRemainingDue}: ${formatRwf(preview.totalPayable)}`;
+      }
+      return { valid: null, errorText, enteredTotal, remainingDue };
+    }
+  }, [paymentMode, splitRows, preview.totalPayable, customerId, t]);
+
   const handleHoldCurrentCart = () => {
     if (cart.length === 0) return;
     const held: HeldCart = {
@@ -273,20 +377,6 @@ export const PosView: React.FC<PosViewProps> = ({
     saveHeldCarts(workspace.business.id, selectedBranchId, remaining);
   };
 
-  const preview = useMemo(() => {
-    return calculateCheckoutTaxSummary({
-      items: cart.map((line) => ({
-        quantity: line.quantity,
-        unitPrice: line.product.sellingPrice,
-        unitCostSnapshot: line.product.unitCost,
-        taxCategory: line.product.taxCategory,
-      })),
-      discountTotal: Number(discountInput) || 0,
-      taxMode: workspace.business.taxMode,
-      localLevyRate,
-    });
-  }, [cart, discountInput, workspace.business.taxMode, localLevyRate]);
-
   const selectedLevyPreset = useMemo(
     () =>
       LOCAL_LEVY_PRESETS.find((preset) => Math.abs(preset.rate - localLevyRate) < 0.0001) ??
@@ -297,13 +387,54 @@ export const PosView: React.FC<PosViewProps> = ({
   const tenderedNumeric = Math.max(0, roundRwf(Number(amountTendered) || 0));
   const changeDue = Math.max(0, tenderedNumeric - preview.totalPayable);
   const cashShortfall =
+    paymentMode === 'single' &&
     paymentMethod === 'cash' &&
     tenderedNumeric > 0 &&
     preview.totalPayable > 0 &&
     tenderedNumeric < preview.totalPayable;
 
+  const switchToSplitMode = () => {
+    setPaymentMode('split');
+    const entered = splitRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    if (entered === 0 && preview.totalPayable > 0) {
+      const half = roundRwf(preview.totalPayable / 2);
+      const rest = Math.max(0, preview.totalPayable - half);
+      setSplitRows([
+        { id: 'sp_1', method: 'cash', amount: String(half), reference: '' },
+        { id: 'sp_2', method: 'mtn_momo', amount: String(rest), reference: '' },
+      ]);
+    }
+  };
+
+  const handleAddSplitRow = () => {
+    const used = new Set(splitRows.map((r) => r.method));
+    const nextMethod = PAYMENT_OPTIONS.find((o) => !used.has(o.method))?.method ?? 'cash';
+    const rem = splitEvaluation.remainingDue;
+    setSplitRows((prev) => [
+      ...prev,
+      {
+        id: `sp_${Date.now().toString(36)}`,
+        method: nextMethod,
+        amount: rem > 0 ? String(rem) : '',
+        reference: '',
+      },
+    ]);
+  };
+
+  const handleUpdateSplitRow = (id: string, patch: Partial<SplitRow>) => {
+    setSplitRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const handleRemoveSplitRow = (id: string) => {
+    setSplitRows((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.id !== id)));
+  };
+
   const handleCheckout = async () => {
     if (cart.length === 0) return;
+    if (paymentMode === 'split' && !splitEvaluation.valid) {
+      setError(splitEvaluation.errorText ?? t.posAdvanced.splitRemainingDue);
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
@@ -311,8 +442,18 @@ export const PosView: React.FC<PosViewProps> = ({
       const res = await cloudApi.finalizeSale(workspace, {
         branchId: selectedBranchId,
         customerId: customerId || null,
-        paymentMethod,
-        paymentReference: paymentReference.trim() || null,
+        paymentMethod:
+          paymentMode === 'split' && splitEvaluation.valid
+            ? splitEvaluation.valid.primaryMethod
+            : paymentMethod,
+        paymentReference:
+          paymentMode === 'split' && splitEvaluation.valid
+            ? splitEvaluation.valid.compactReference
+            : paymentReference.trim() || null,
+        splitPayments:
+          paymentMode === 'split' && splitEvaluation.valid
+            ? splitEvaluation.valid.allocations
+            : undefined,
         discountTotal: preview.discountTotal,
         localLevyRate,
         idempotencyKey,
@@ -322,6 +463,11 @@ export const PosView: React.FC<PosViewProps> = ({
       setDiscountInput('0');
       setPaymentReference('');
       setAmountTendered('');
+      setSplitRows([
+        { id: 'sp_1', method: 'cash', amount: '', reference: '' },
+        { id: 'sp_2', method: 'mtn_momo', amount: '', reference: '' },
+      ]);
+      setPaymentMode('single');
       onSaleCompleted(res.sale);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Checkout failed');
@@ -339,20 +485,66 @@ export const PosView: React.FC<PosViewProps> = ({
             <h1 className="font-display text-lg font-bold text-slate-900">{t.pos.title}</h1>
             <p className="text-[11px] text-slate-500 mt-0.5">{t.posTax.shortcutHint}</p>
           </div>
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              aria-label={t.pos.searchPlaceholder}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={handleBarcodeKeyDown}
-              placeholder={t.pos.searchPlaceholder}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-            />
+          <div className="flex items-center gap-2 flex-1 max-w-lg">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                aria-label={t.pos.searchPlaceholder}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={handleBarcodeKeyDown}
+                placeholder={t.pos.searchPlaceholder}
+                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="px-3 py-2 text-xs font-medium border border-emerald-600/40 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title={t.posAdvanced.scanBarcodeBtn}
+            >
+              <Camera className="w-4 h-4" />
+              <span className="hidden sm:inline">{t.posAdvanced.scanBarcodeBtn}</span>
+            </button>
           </div>
         </div>
+
+        {/* Branch Top Sellers Quick-Tap Favorites */}
+        {topFavorites.length > 0 && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-700 inline-flex items-center gap-1">
+                <Zap className="w-3.5 h-3.5 text-amber-600" />
+                <span>{t.posAdvanced.quickFavoritesTitle}</span>
+              </span>
+              <span className="text-slate-500">{t.posAdvanced.quickFavoritesHint}</span>
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {topFavorites.map((fav) => {
+                const qty = stockMap.get(fav.id) ?? 0;
+                const disabled = !workspace.business.allowNegativeStock && qty <= 0;
+                return (
+                  <button
+                    key={fav.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => addToCart(fav)}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:border-emerald-600 hover:bg-emerald-50/40 disabled:opacity-50 text-left shrink-0 transition-colors"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-900 max-w-[140px] truncate">
+                      {language === 'rw' ? fav.nameRw : fav.name}
+                    </div>
+                    <div className="text-[10px] font-mono text-emerald-700 tabular-nums">
+                      {formatRwf(fav.sellingPrice)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button
@@ -595,28 +787,125 @@ export const PosView: React.FC<PosViewProps> = ({
             </select>
           </div>
 
-          <div>
-            <span className="block font-medium text-slate-700 mb-1.5">{t.pos.paymentMethod}</span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              {PAYMENT_OPTIONS.map(({ method, icon: Icon }) => {
-                const selected = paymentMethod === method;
-                return (
-                  <button
-                    key={method}
-                    type="button"
-                    onClick={() => setPaymentMethod(method)}
-                    className={`px-2 py-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 transition-colors text-left ${
-                      selected
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t.paymentMethods[method]}</span>
-                  </button>
-                );
-              })}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-700">{t.pos.paymentMethod}</span>
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode('single')}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    paymentMode === 'single' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  {t.posAdvanced.paymentModeSingle}
+                </button>
+                <button
+                  type="button"
+                  onClick={switchToSplitMode}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    paymentMode === 'split' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  {t.posAdvanced.paymentModeSplit}
+                </button>
+              </div>
             </div>
+
+            {paymentMode === 'single' ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {PAYMENT_OPTIONS.map(({ method, icon: Icon }) => {
+                  const selected = paymentMethod === method;
+                  return (
+                    <button
+                      key={method}
+                      type="button"
+                      onClick={() => setPaymentMethod(method)}
+                      className={`px-2 py-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 transition-colors text-left ${
+                        selected
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t.paymentMethods[method]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
+                {splitRows.map((row) => (
+                  <div key={row.id} className="space-y-1.5 bg-white border border-slate-200 rounded-md p-2">
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label={t.pos.paymentMethod}
+                        value={row.method}
+                        onChange={(e) =>
+                          handleUpdateSplitRow(row.id, { method: e.target.value as PaymentMethod })
+                        }
+                        className="flex-1 min-w-0 px-2 py-1.5 text-[11px] bg-white border border-slate-300 rounded-md"
+                      >
+                        {PAYMENT_OPTIONS.map((opt) => (
+                          <option key={opt.method} value={opt.method}>
+                            {t.paymentMethods[opt.method]}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        aria-label={t.common.amount}
+                        value={row.amount}
+                        onChange={(e) => handleUpdateSplitRow(row.id, { amount: e.target.value })}
+                        placeholder="0"
+                        className="w-24 px-2 py-1.5 text-[11px] font-mono border border-slate-300 rounded-md text-right"
+                      />
+                      {splitRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSplitRow(row.id)}
+                          aria-label={t.posExtra.deleteHeld}
+                          className="p-1 text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {row.method !== 'cash' && row.method !== 'credit' && (
+                      <input
+                        type="text"
+                        value={row.reference}
+                        onChange={(e) => handleUpdateSplitRow(row.id, { reference: e.target.value })}
+                        placeholder={t.pos.paymentRef}
+                        className="w-full px-2 py-1 text-[11px] font-mono border border-slate-200 rounded"
+                      />
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={handleAddSplitRow}
+                    className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                  >
+                    {t.posAdvanced.addSplitRow}
+                  </button>
+                  {splitEvaluation.valid ? (
+                    <span className="text-[11px] font-mono font-semibold text-emerald-700 tabular-nums">
+                      {splitEvaluation.valid.changeDue > 0
+                        ? `${t.posAdvanced.splitOverpaidCashChange}: ${formatRwf(splitEvaluation.valid.changeDue)}`
+                        : t.posAdvanced.splitBalanced}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-amber-700 text-right">
+                      {splitEvaluation.errorText}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
@@ -659,7 +948,7 @@ export const PosView: React.FC<PosViewProps> = ({
             </div>
           </div>
 
-          {paymentMethod === 'cash' && (
+          {paymentMode === 'single' && paymentMethod === 'cash' && (
             <div className="pt-1 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="pos-tendered" className="font-medium text-slate-700">
@@ -711,24 +1000,25 @@ export const PosView: React.FC<PosViewProps> = ({
             </div>
           )}
 
-          {(paymentMethod === 'mtn_momo' ||
-            paymentMethod === 'airtel_money' ||
-            paymentMethod === 'bank_transfer' ||
-            paymentMethod === 'card') && (
-            <div>
-              <label htmlFor="pos-pay-ref" className="block font-medium text-slate-700 mb-1">
-                {t.pos.paymentRef}
-              </label>
-              <input
-                id="pos-pay-ref"
-                type="text"
-                value={paymentReference}
-                onChange={(e) => setPaymentReference(e.target.value)}
-                placeholder="MOMO-TXN-..."
-                className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-              />
-            </div>
-          )}
+          {paymentMode === 'single' &&
+            (paymentMethod === 'mtn_momo' ||
+              paymentMethod === 'airtel_money' ||
+              paymentMethod === 'bank_transfer' ||
+              paymentMethod === 'card') && (
+              <div>
+                <label htmlFor="pos-pay-ref" className="block font-medium text-slate-700 mb-1">
+                  {t.pos.paymentRef}
+                </label>
+                <input
+                  id="pos-pay-ref"
+                  type="text"
+                  value={paymentReference}
+                  onChange={(e) => setPaymentReference(e.target.value)}
+                  placeholder="MOMO-TXN-..."
+                  className="w-full px-3 py-2 font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+            )}
         </div>
 
         {/* Rwanda VAT 18% & Local Levy Breakdown with Kinyarwanda/English Tooltips */}
@@ -802,7 +1092,9 @@ export const PosView: React.FC<PosViewProps> = ({
 
         <button
           type="button"
-          disabled={cart.length === 0 || submitting}
+          disabled={
+            cart.length === 0 || submitting || (paymentMode === 'split' && !splitEvaluation.valid)
+          }
           onClick={handleCheckout}
           className="w-full py-3 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
         >
@@ -810,6 +1102,14 @@ export const PosView: React.FC<PosViewProps> = ({
         </button>
         <p className="text-center text-[11px] text-slate-400">{t.posExtra.shortcutCheckout}</p>
       </aside>
+
+      {scannerOpen && (
+        <BarcodeScannerModal
+          language={language}
+          onDetected={handleDetectedBarcode}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
     </div>
   );
 };

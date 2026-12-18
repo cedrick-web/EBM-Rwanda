@@ -143,6 +143,13 @@ export interface Product {
   isActive: boolean;
   archivedAt: string | null;
   updatedAt: string;
+  preferredSupplierId?: string | null;
+  leadTimeDays?: number;
+  safetyStockDays?: number;
+  targetCoverDays?: number;
+  moq?: number;
+  trackExpiry?: boolean;
+  fifoFefoPolicy?: 'fifo' | 'fefo';
 }
 
 export interface InventoryBalance {
@@ -163,7 +170,7 @@ export interface StockMovement {
   quantityDelta: number;
   balanceAfter: number;
   unitCostSnapshot: number;
-  sourceType: 'sale' | 'purchase' | 'adjustment' | 'void' | 'opening';
+  sourceType: 'sale' | 'purchase' | 'adjustment' | 'void' | 'opening' | 'transfer';
   sourceId: string;
   reason: string;
   actorUserId: string;
@@ -180,6 +187,11 @@ export interface Supplier {
   email: string;
   address: string;
   isActive: boolean;
+  leadTimeDays?: number;
+  reliabilityScore?: number;
+  qualityRating?: number;
+  moqDefault?: number;
+  paymentTerms?: string;
 }
 
 export interface PurchaseItem {
@@ -246,6 +258,12 @@ export interface SaleItem {
   lineTotal: number;
 }
 
+export interface SplitPaymentAllocation {
+  method: PaymentMethod;
+  amount: number;
+  reference?: string | null;
+}
+
 export interface EBMReceiptData {
   ebmVersion: 'EBM v2.1';
   sdcId: string;
@@ -267,6 +285,7 @@ export interface EBMReceiptData {
   };
   encryptedPayloadDigest: string;
   syncStatus: 'verified_sandbox' | 'verified_production' | 'queued_offline';
+  splitPayments?: SplitPaymentAllocation[];
 }
 
 export interface Sale {
@@ -433,5 +452,137 @@ export interface RiskCaseRecord {
   actorUserId: string;
   actorName: string;
   updatedAt: string;
+}
+
+export type InventoryBatchStatus = 'active' | 'exhausted' | 'expired' | 'disposed';
+
+export interface InventoryBatch {
+  id: string;
+  businessId: string;
+  branchId: string;
+  productId: string;
+  batchNumber: string;
+  quantityReceived: number;
+  quantityRemaining: number;
+  unitCost: number;
+  receivedAtIso: string;
+  expiryDateIso: string | null;
+  supplierId: string | null;
+  sourcePurchaseId: string | null;
+  status: InventoryBatchStatus;
+  notes: string;
+}
+
+export type InventoryAlertType =
+  | 'low_stock'
+  | 'stockout_predicted'
+  | 'overstock'
+  | 'dead_stock'
+  | 'expiry_risk'
+  | 'movement_anomaly';
+
+export type InventoryAlertPriority = 'critical' | 'high' | 'medium' | 'low';
+export type InventoryAlertStatus = 'open' | 'acknowledged' | 'resolved';
+
+export interface InventoryAlertRecord {
+  id: string;
+  businessId: string;
+  alertKey: string;
+  alertType: InventoryAlertType;
+  priority: InventoryAlertPriority;
+  status: InventoryAlertStatus;
+  productId: string | null;
+  branchId: string | null;
+  title: string;
+  summary: string;
+  metricValueRwf: number;
+  actionNotes: string;
+  actorUserId: string;
+  actorName: string;
+  updatedAt: string;
+}
+
+export type StockTransferStatus = 'suggested' | 'approved' | 'completed' | 'cancelled';
+
+export interface StockTransferRecord {
+  id: string;
+  businessId: string;
+  fromBranchId: string;
+  toBranchId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  estimatedTransferCostRwf: number;
+  netSavingsRwf: number;
+  status: StockTransferStatus;
+  reason: string;
+  requestedByUid: string;
+  requestedByName: string;
+  approvedByName: string | null;
+  completedAtIso: string | null;
+  createdAt: string;
+}
+
+export interface SaleReturnItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  quantity: number;
+  unitPrice: number;
+  unitCostSnapshot: number;
+  taxCategory: TaxCategory;
+  taxAmount: number;
+  lineTotal: number;
+}
+
+export interface SaleReturnRecord {
+  id: string;
+  businessId: string;
+  branchId: string;
+  saleId: string;
+  originalReceiptNumber: string;
+  creditNoteNumber: string;
+  customerId: string | null;
+  customerName: string | null;
+  refundMethod: PaymentMethod;
+  refundSubtotal: number;
+  refundVat: number;
+  refundLevy: number;
+  refundTotal: number;
+  refundCogs: number;
+  reason: string;
+  items: SaleReturnItem[];
+  ebmSignature: string;
+  ebmInternalData: string;
+  qrPayload: string;
+  actorUserId: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface ZReportSummary {
+  sessionId: string;
+  branchId: string;
+  branchName: string;
+  cashierName: string;
+  status: 'open' | 'closed';
+  openedAt: string;
+  closedAt: string | null;
+  openingAmount: number;
+  salesCount: number;
+  voidedCount: number;
+  returnsCount: number;
+  grossSalesTotal: number;
+  discountsTotal: number;
+  returnsTotal: number;
+  netSalesTotal: number;
+  vatCollected: number;
+  localLevyCollected: number;
+  cashExpensesTotal: number;
+  paymentTotals: Record<PaymentMethod, number>;
+  cashRefundsTotal: number;
+  expectedCashDrawer: number;
+  actualCashDrawer: number | null;
+  variance: number | null;
 }
 

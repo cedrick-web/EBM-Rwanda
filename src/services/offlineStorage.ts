@@ -39,7 +39,7 @@ function buildPendingByBusiness(items: QueuedOfflineSale[]): Record<string, numb
 }
 
 export function getSyncStateSnapshot(): NetworkSyncState {
-  const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
   const pendingCount = currentQueueItems.length;
   return {
     online,
@@ -279,7 +279,7 @@ export async function flushOfflineSalesQueue(
   replayFn: (item: QueuedOfflineSale) => Promise<void>
 ): Promise<{ syncedCount: number; failedCount: number }> {
   if (activeFlushPromise) return activeFlushPromise;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { syncedCount: 0, failedCount: 0 };
   }
 
@@ -298,7 +298,7 @@ export async function flushOfflineSalesQueue(
 
     try {
       for (const item of items) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           break;
         }
         try {
@@ -312,7 +312,7 @@ export async function flushOfflineSalesQueue(
           currentLastError = msg;
           failedCount += 1;
           // Stop flushing further items if network dropped again
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
             break;
           }
         }

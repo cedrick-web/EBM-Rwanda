@@ -36,4 +36,10 @@ test('firestore.rules enforces Eight Pillars, Dirty Dozen, and RRA SDC Vault iso
   assert.match(rules, /allow get: if isValidId\(businessId\) && credId == 'active' && hasRole\(businessId, \['owner'\]\);/);
   assert.match(rules, /allow list, delete: if false;/);
   assert.match(rules, /aes256gcm:/);
+  // AI Inventory Intelligence subcollections
+  assert.match(rules, /match \/inventoryBatches\/\{batchId\}[\s\S]*?isValidId\(batchId\)[\s\S]*?hasRole\(businessId/);
+  assert.match(rules, /match \/inventoryAlerts\/\{alertId\}[\s\S]*?isValidId\(alertId\)[\s\S]*?hasRole\(businessId/);
+  assert.match(rules, /match \/stockTransfers\/\{transferId\}[\s\S]*?isValidId\(transferId\)[\s\S]*?hasRole\(businessId/);
+  assert.match(rules, /data\.fromBranchId != data\.toBranchId/);
+  assert.match(rules, /match \/saleReturns\/\{returnId\}[\s\S]*?isValidId\(returnId\)[\s\S]*?allow update, delete: if false;/);
 });

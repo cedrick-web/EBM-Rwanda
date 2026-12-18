@@ -13,6 +13,7 @@ export interface Translations {
     sales: string;
     products: string;
     inventory: string;
+    inventoryIntelligence: string;
     purchases: string;
     customers: string;
     finance: string;
@@ -232,6 +233,10 @@ export interface Translations {
     iosStep1: string;
     iosStep2: string;
     iosStep3: string;
+    mobileTitle: string;
+    mobileStep1: string;
+    mobileStep2: string;
+    mobileStep3: string;
     gotIt: string;
   };
   ebmWizard: {
@@ -305,6 +310,59 @@ export interface Translations {
     next: string;
     page: string;
   };
+  posAdvanced: {
+    scanBarcodeBtn: string;
+    scannerTitle: string;
+    scannerSubtitle: string;
+    scannerUnsupported: string;
+    scannerPermissionDenied: string;
+    scannerLooking: string;
+    scannerDetected: string;
+    scannerManualLabel: string;
+    scannerManualPlaceholder: string;
+    scannerApplyManual: string;
+    scannerTorchOn: string;
+    scannerTorchOff: string;
+    quickFavoritesTitle: string;
+    quickFavoritesHint: string;
+    paymentModeSingle: string;
+    paymentModeSplit: string;
+    addSplitRow: string;
+    splitRemainingDue: string;
+    splitBalanced: string;
+    splitOverpaidCashChange: string;
+    splitCreditRequiresCustomer: string;
+    splitInvalidNonCashOverpay: string;
+    thermalStandard: string;
+    thermal80mm: string;
+    thermal58mm: string;
+    copyReceiptText: string;
+    copiedReceiptText: string;
+    shareReceipt: string;
+    whatsappShare: string;
+    splitBreakdownLabel: string;
+    creditNotesSection: string;
+    returnAction: string;
+    partialReturnTitle: string;
+    partialReturnDesc: string;
+    returnQtyCol: string;
+    remainingCol: string;
+    refundMethodLabel: string;
+    returnReasonPlaceholder: string;
+    submitCreditNote: string;
+    submittingCreditNote: string;
+    estimatedRefund: string;
+    fullyReturnedLabel: string;
+    zReportBtn: string;
+    zReportTitle: string;
+    zReportPeriod: string;
+    zReportTenderBreakdown: string;
+    zReportCashDrawer: string;
+    zReportVoidedCount: string;
+    zReportReturnsCount: string;
+    zReportCashRefunds: string;
+    zReportPrint: string;
+  };
 }
 
 const rw: Translations = {
@@ -320,6 +378,7 @@ const rw: Translations = {
     sales: 'Ibyagurishijwe',
     products: 'Ibicuruzwa',
     inventory: 'Ububiko (Stock)',
+    inventoryIntelligence: 'Ububiko Bwenge (AI)',
     purchases: 'Ibyaguzwe n’Abagemura',
     customers: 'Abakiriya n’Imyenda',
     finance: 'Ibikoresho n’Isanduku',
@@ -557,6 +616,10 @@ const rw: Translations = {
     iosStep1: '1. Kanda akamenyetso ka Share (ko kohereza) hasi muri Safari.',
     iosStep2: '2. Manuka uhitemo "Add to Home Screen".',
     iosStep3: '3. Kanda "Add" hejuru iburyo kugira ngo uyifungure nk’iyindi App.',
+    mobileTitle: 'Shyira SMS Rwanda kuri Telefone yawe (Android / iOS)',
+    mobileStep1: '1. Fungura iyi link mu buryo busanzwe muri Chrome cyangwa Safari (ntuyifungurire muri frame/preview).',
+    mobileStep2: '2. Kanda menu ya Chrome (⋮) hejuru iburyo uhitemo "Install app" cyangwa "Add to Home screen".',
+    mobileStep3: '3. Yifungure kuva kuri Home Screen ukoreshe POS na EBM nta kibazo na offline.',
     gotIt: 'Ndabyumvise',
   },
   ebmWizard: {
@@ -630,6 +693,59 @@ const rw: Translations = {
     next: 'Ibikurikira',
     page: 'Urupapuro',
   },
+  posAdvanced: {
+    scanBarcodeBtn: 'Sikana Barcode',
+    scannerTitle: 'Sikana Barcode ukoresheje Kamera',
+    scannerSubtitle: 'Tungisha kamera kuri barcode cyangwa QR y’igicuruzwa kugira ngo gihite kijya mu gaseke.',
+    scannerUnsupported: 'Muri iyi mushakisha ya telefone/mudasobwa kamera ya BarcodeDetector ntibashije gufunguka. Injiza kode intoki hasi.',
+    scannerPermissionDenied: 'Kamera ntiyemerewe gufunguka. Emerera kamera muri browser cyangwa wandike barcode hasi.',
+    scannerLooking: 'Kamera iri gushakisha barcode...',
+    scannerDetected: 'Barcode yabonetse:',
+    scannerManualLabel: 'Cyangwa wandike Barcode / SKU intoki',
+    scannerManualPlaceholder: 'Urugero: 6001234567890 cyangwa SKU...',
+    scannerApplyManual: 'Ongeraho mu Gaseke',
+    scannerTorchOn: 'Funga Itara',
+    scannerTorchOff: 'Cana Itara',
+    quickFavoritesTitle: 'Ibicuruzwa Bikunzwe Cyane',
+    quickFavoritesHint: 'Kanda rimwe uhite ushyira mu gaseke',
+    paymentModeSingle: 'Uburyo Bumwe',
+    paymentModeSplit: 'Kwishyura Uburyo Bwinshi (Split)',
+    addSplitRow: '+ Ongeraho Ubundi Buryo',
+    splitRemainingDue: 'Hasigaye kwishyura',
+    splitBalanced: 'Yose yuzuye neza',
+    splitOverpaidCashChange: 'Amafaranga yo gusubiza (Cash Change)',
+    splitCreditRequiresCustomer: 'Hitamo umukiriya mbere yo kwishyura ku ideni (Credit).',
+    splitInvalidNonCashOverpay: 'MoMo, Airtel, Bank cyangwa Card ntibishobora kurenga igiteranyo cyishyurwa.',
+    thermalStandard: 'A4 / Standard',
+    thermal80mm: '80mm Thermal',
+    thermal58mm: '58mm Thermal',
+    copyReceiptText: 'Koporora Inyandiko',
+    copiedReceiptText: 'Byakoporowe',
+    shareReceipt: 'Sangiza',
+    whatsappShare: 'WhatsApp',
+    splitBreakdownLabel: 'Uko Byishyuwe (Split Tender)',
+    creditNotesSection: 'Inyemezabuguzi Zisubiza (Credit Notes)',
+    returnAction: 'Subiza / Credit Note',
+    partialReturnTitle: 'Gusubiza Ibicuruzwa & Gusohora EBM Credit Note',
+    partialReturnDesc: 'Hitamo umubare w’ibicuruzwa bigarutse. Ububiko buriyongera kandi TVA isubizwe mu buryo bwa RRA EBM.',
+    returnQtyCol: 'Umubare Usubizwa',
+    remainingCol: 'Asigaye Gushoboka',
+    refundMethodLabel: 'Uburyo bwo Gusubiza Amafaranga',
+    returnReasonPlaceholder: 'Urugero: Igicuruzwa cyari gifite ikibazo / Umukiriya yahinduye',
+    submitCreditNote: 'Emeza EBM Credit Note',
+    submittingCreditNote: 'Birimo kwandikwa...',
+    estimatedRefund: 'Amafaranga Asubizwa Yose',
+    fullyReturnedLabel: 'Byasubijwe byose',
+    zReportBtn: 'Raporo ya Z',
+    zReportTitle: 'Raporo ya Z y’Icyiciro cy’Isanduku (Shift Z-Report)',
+    zReportPeriod: 'Igihe cy’Icyiciro',
+    zReportTenderBreakdown: 'Ibyagurishijwe ku Buryo bwo Kwishyura',
+    zReportCashDrawer: 'Igenzura ry’Isanduku ya Cash',
+    zReportVoidedCount: 'Inyemezabuguzi Zahagaritswe (Void)',
+    zReportReturnsCount: 'Inyemezabuguzi Zisubiza (Credit Notes)',
+    zReportCashRefunds: 'Amafaranga Yasubijwe mu Ntoki (Cash)',
+    zReportPrint: 'Sohora Raporo ya Z',
+  },
 };
 
 const en: Translations = {
@@ -645,6 +761,7 @@ const en: Translations = {
     sales: 'Sales & Receipts',
     products: 'Products',
     inventory: 'Inventory Ledger',
+    inventoryIntelligence: 'AI Inventory',
     purchases: 'Purchases & Suppliers',
     customers: 'Customers & Credit',
     finance: 'Expenses & Cash',
@@ -882,6 +999,10 @@ const en: Translations = {
     iosStep1: '1. Tap the Share button in Safari.',
     iosStep2: '2. Scroll down and tap "Add to Home Screen".',
     iosStep3: '3. Tap "Add" to launch SMS Rwanda from your home screen.',
+    mobileTitle: 'Install SMS Rwanda on Your Phone',
+    mobileStep1: '1. Open the app URL directly in mobile Chrome (Android) or Safari (iPhone/iPad).',
+    mobileStep2: '2. Tap browser menu (⋮) → "Install app" or "Add to Home screen".',
+    mobileStep3: '3. Launch from your Home Screen with full offline POS & IndexedDB queuing.',
     gotIt: 'Got It',
   },
   ebmWizard: {
@@ -954,6 +1075,59 @@ const en: Translations = {
     prev: 'Previous',
     next: 'Next',
     page: 'Page',
+  },
+  posAdvanced: {
+    scanBarcodeBtn: 'Scan Barcode',
+    scannerTitle: 'Live Camera Barcode Scanner',
+    scannerSubtitle: 'Point your rear camera at a product barcode or QR label to add it instantly to the cart.',
+    scannerUnsupported: 'Live BarcodeDetector camera scanning is unavailable in this browser. Enter or scan barcode below.',
+    scannerPermissionDenied: 'Camera access was denied. Enable camera permissions or enter the barcode manually below.',
+    scannerLooking: 'Scanning for barcode...',
+    scannerDetected: 'Detected barcode:',
+    scannerManualLabel: 'Or Enter Barcode / SKU Manually',
+    scannerManualPlaceholder: 'e.g. 6001234567890 or SKU...',
+    scannerApplyManual: 'Add to Cart',
+    scannerTorchOn: 'Torch Off',
+    scannerTorchOff: 'Torch On',
+    quickFavoritesTitle: 'Branch Top Sellers',
+    quickFavoritesHint: 'One-tap fast add',
+    paymentModeSingle: 'Single Tender',
+    paymentModeSplit: 'Split Payment',
+    addSplitRow: '+ Add Tender',
+    splitRemainingDue: 'Remaining Due',
+    splitBalanced: 'Exact Balance Met',
+    splitOverpaidCashChange: 'Cash Change Due',
+    splitCreditRequiresCustomer: 'Select a customer before assigning any amount to Credit.',
+    splitInvalidNonCashOverpay: 'Non-cash tenders (MoMo, Card, Bank, Credit) cannot exceed total payable.',
+    thermalStandard: 'Standard',
+    thermal80mm: '80mm Thermal',
+    thermal58mm: '58mm Thermal',
+    copyReceiptText: 'Copy Text',
+    copiedReceiptText: 'Copied',
+    shareReceipt: 'Share',
+    whatsappShare: 'WhatsApp',
+    splitBreakdownLabel: 'Split Payment Breakdown',
+    creditNotesSection: 'Issued EBM Credit Notes',
+    returnAction: 'Return',
+    partialReturnTitle: 'Partial Item Return & EBM Credit Note',
+    partialReturnDesc: 'Select item quantities to return. Stock is restored to branch inventory and VAT is adjusted proportionally.',
+    returnQtyCol: 'Return Qty',
+    remainingCol: 'Returnable',
+    refundMethodLabel: 'Refund Method',
+    returnReasonPlaceholder: 'e.g. Damaged packaging / Customer exchange',
+    submitCreditNote: 'Issue EBM Credit Note',
+    submittingCreditNote: 'Issuing Credit Note...',
+    estimatedRefund: 'Total Refund Amount',
+    fullyReturnedLabel: 'Fully Returned',
+    zReportBtn: 'Z-Report',
+    zReportTitle: 'End-of-Shift Z-Report Reconciliation',
+    zReportPeriod: 'Shift Window',
+    zReportTenderBreakdown: 'Tender Breakdown (Incl. Split Payments)',
+    zReportCashDrawer: 'Cash Drawer Reconciliation',
+    zReportVoidedCount: 'Voided Receipts',
+    zReportReturnsCount: 'Credit Notes Issued',
+    zReportCashRefunds: 'Cash Refunds Paid Out',
+    zReportPrint: 'Print Z-Report',
   },
 };
 

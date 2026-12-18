@@ -196,7 +196,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'businessId', 'categoryId', 'name', 'nameRw', 'sku', 'barcode', 'unit',
-          'unitCost', 'sellingPrice', 'reorderLevel', 'taxCategory', 'isActive', 'archivedAt', 'createdAt', 'updatedAt'
+          'unitCost', 'sellingPrice', 'reorderLevel', 'taxCategory', 'isActive', 'archivedAt',
+          'preferredSupplierId', 'leadTimeDays', 'safetyStockDays', 'targetCoverDays', 'moq',
+          'trackExpiry', 'fifoFefoPolicy', 'createdAt', 'updatedAt'
         ])
         && data.id == productId
         && data.businessId == businessId
@@ -212,6 +214,13 @@ service cloud.firestore {
         && data.taxCategory in ['B_VAT_18', 'A_EXEMPT', 'C_ZERO']
         && data.isActive is bool
         && (!('archivedAt' in data) || data.archivedAt == null || data.archivedAt is string)
+        && (!('preferredSupplierId' in data) || data.preferredSupplierId == null || isValidId(data.preferredSupplierId))
+        && (!('leadTimeDays' in data) || (data.leadTimeDays is number && data.leadTimeDays >= 0 && data.leadTimeDays <= 365))
+        && (!('safetyStockDays' in data) || (data.safetyStockDays is number && data.safetyStockDays >= 0 && data.safetyStockDays <= 365))
+        && (!('targetCoverDays' in data) || (data.targetCoverDays is number && data.targetCoverDays >= 1 && data.targetCoverDays <= 730))
+        && (!('moq' in data) || (data.moq is number && data.moq >= 1 && data.moq <= 100000))
+        && (!('trackExpiry' in data) || data.trackExpiry is bool)
+        && (!('fifoFefoPolicy' in data) || data.fifoFefoPolicy in ['fifo', 'fefo'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -247,7 +256,7 @@ service cloud.firestore {
         && data.quantityDelta is number
         && data.balanceAfter is number
         && data.unitCostSnapshot is number && data.unitCostSnapshot >= 0
-        && data.sourceType in ['sale', 'purchase', 'adjustment', 'void', 'opening']
+        && data.sourceType in ['sale', 'purchase', 'adjustment', 'void', 'opening', 'transfer']
         && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
         && data.actorUserId == request.auth.uid
@@ -257,7 +266,10 @@ service cloud.firestore {
 
     function isValidSupplierDoc(data, businessId, supplierId) {
       return data.keys().hasAll(['id', 'businessId', 'name', 'isActive', 'createdAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'name', 'tin', 'phone', 'email', 'address', 'isActive', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'name', 'tin', 'phone', 'email', 'address', 'isActive',
+          'leadTimeDays', 'reliabilityScore', 'qualityRating', 'moqDefault', 'paymentTerms', 'createdAt'
+        ])
         && data.id == supplierId
         && data.businessId == businessId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
@@ -266,6 +278,11 @@ service cloud.firestore {
         && (!('email' in data) || (data.email is string && data.email.size() <= 200))
         && (!('address' in data) || (data.address is string && data.address.size() <= 240))
         && data.isActive is bool
+        && (!('leadTimeDays' in data) || (data.leadTimeDays is number && data.leadTimeDays >= 0 && data.leadTimeDays <= 365))
+        && (!('reliabilityScore' in data) || (data.reliabilityScore is number && data.reliabilityScore >= 0 && data.reliabilityScore <= 100))
+        && (!('qualityRating' in data) || (data.qualityRating is number && data.qualityRating >= 1 && data.qualityRating <= 5))
+        && (!('moqDefault' in data) || (data.moqDefault is number && data.moqDefault >= 1 && data.moqDefault <= 100000))
+        && (!('paymentTerms' in data) || (data.paymentTerms is string && data.paymentTerms.size() <= 120))
         && data.createdAt is timestamp;
     }
 
@@ -374,6 +391,44 @@ service cloud.firestore {
         && (!('voidedAt' in data) || data.voidedAt == null || data.voidedAt is string)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSaleReturnDoc(data, businessId, returnId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'branchId', 'saleId', 'originalReceiptNumber', 'creditNoteNumber',
+          'refundMethod', 'refundSubtotal', 'refundVat', 'refundLevy', 'refundTotal', 'refundCogs',
+          'reason', 'items', 'ebmSignature', 'ebmInternalData', 'qrPayload',
+          'actorUserId', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'branchId', 'saleId', 'originalReceiptNumber', 'creditNoteNumber',
+          'customerId', 'customerName', 'refundMethod', 'refundSubtotal', 'refundVat',
+          'refundLevy', 'refundTotal', 'refundCogs', 'reason', 'items',
+          'ebmSignature', 'ebmInternalData', 'qrPayload', 'actorUserId', 'actorName', 'createdAt'
+        ])
+        && data.id == returnId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.saleId)
+        && data.originalReceiptNumber is string && data.originalReceiptNumber.size() >= 3 && data.originalReceiptNumber.size() <= 40
+        && data.creditNoteNumber is string && data.creditNoteNumber.size() >= 3 && data.creditNoteNumber.size() <= 40
+        && (!('customerId' in data) || data.customerId == null || isValidId(data.customerId))
+        && (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 140))
+        && data.refundMethod in ['cash', 'mtn_momo', 'airtel_money', 'card', 'bank_transfer', 'credit']
+        && data.refundSubtotal is number && data.refundSubtotal >= 0
+        && data.refundVat is number && data.refundVat >= 0
+        && data.refundLevy is number && data.refundLevy >= 0
+        && data.refundTotal is number && data.refundTotal > 0
+        && data.refundCogs is number && data.refundCogs >= 0
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 240
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map
+        && data.ebmSignature is string && data.ebmSignature.size() >= 4 && data.ebmSignature.size() <= 128
+        && data.ebmInternalData is string && data.ebmInternalData.size() >= 4 && data.ebmInternalData.size() <= 128
+        && data.qrPayload is string && data.qrPayload.size() >= 4 && data.qrPayload.size() <= 400
+        && data.actorUserId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.createdAt is timestamp;
     }
 
     function isValidExpenseDoc(data, businessId, expenseId) {
@@ -507,6 +562,100 @@ service cloud.firestore {
         && data.encryptedPayload.matches('^aes256gcm:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$')
         && data.verifiedAt is string && data.verifiedAt.size() >= 10 && data.verifiedAt.size() <= 64
         && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryBatchDoc(data, businessId, batchId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'branchId', 'productId', 'batchNumber',
+          'quantityReceived', 'quantityRemaining', 'unitCost', 'receivedAtIso',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'branchId', 'productId', 'batchNumber',
+          'quantityReceived', 'quantityRemaining', 'unitCost', 'receivedAtIso',
+          'expiryDateIso', 'supplierId', 'sourcePurchaseId', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == batchId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && isValidId(data.productId)
+        && data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 80
+        && data.quantityReceived is number && data.quantityReceived >= 0
+        && data.quantityRemaining is number && data.quantityRemaining >= 0
+        && data.unitCost is number && data.unitCost >= 0
+        && data.receivedAtIso is string && data.receivedAtIso.size() >= 10 && data.receivedAtIso.size() <= 64
+        && (!('expiryDateIso' in data) || data.expiryDateIso == null || (data.expiryDateIso is string && data.expiryDateIso.size() >= 10 && data.expiryDateIso.size() <= 64))
+        && (!('supplierId' in data) || data.supplierId == null || isValidId(data.supplierId))
+        && (!('sourcePurchaseId' in data) || data.sourcePurchaseId == null || isValidId(data.sourcePurchaseId))
+        && data.status in ['active', 'exhausted', 'expired', 'disposed']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryAlertDoc(data, businessId, alertId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'alertKey', 'alertType', 'priority', 'status',
+          'title', 'summary', 'metricValueRwf', 'actorUserId', 'actorName',
+          'updatedAtIso', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'alertKey', 'alertType', 'priority', 'status',
+          'productId', 'branchId', 'title', 'summary', 'metricValueRwf',
+          'actionNotes', 'actorUserId', 'actorName', 'updatedAtIso', 'updatedAt'
+        ])
+        && data.id == alertId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && data.alertKey is string && data.alertKey.size() >= 2 && data.alertKey.size() <= 128
+        && data.alertType in ['low_stock', 'stockout_predicted', 'overstock', 'dead_stock', 'expiry_risk', 'movement_anomaly']
+        && data.priority in ['critical', 'high', 'medium', 'low']
+        && data.status in ['open', 'acknowledged', 'resolved']
+        && (!('productId' in data) || data.productId == null || isValidId(data.productId))
+        && (!('branchId' in data) || data.branchId == null || isValidId(data.branchId))
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500
+        && data.metricValueRwf is number && data.metricValueRwf >= 0
+        && (!('actionNotes' in data) || data.actionNotes == null || (data.actionNotes is string && data.actionNotes.size() <= 1000))
+        && data.actorUserId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockTransferDoc(data, businessId, transferId) {
+      return data.keys().hasAll([
+          'id', 'businessId', 'fromBranchId', 'toBranchId', 'productId', 'productName',
+          'quantity', 'estimatedTransferCostRwf', 'netSavingsRwf', 'status', 'reason',
+          'requestedByUid', 'requestedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'businessId', 'fromBranchId', 'toBranchId', 'productId', 'productName',
+          'quantity', 'estimatedTransferCostRwf', 'netSavingsRwf', 'status', 'reason',
+          'requestedByUid', 'requestedByName', 'approvedByName', 'completedAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == transferId
+        && isValidId(data.id)
+        && data.businessId == businessId
+        && isValidId(data.fromBranchId)
+        && isValidId(data.toBranchId)
+        && data.fromBranchId != data.toBranchId
+        && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160
+        && data.quantity is number && data.quantity > 0
+        && data.estimatedTransferCostRwf is number && data.estimatedTransferCostRwf >= 0
+        && data.netSavingsRwf is number
+        && data.status in ['suggested', 'approved', 'completed', 'cancelled']
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240
+        && isValidId(data.requestedByUid)
+        && data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 120
+        && (!('approvedByName' in data) || data.approvedByName == null || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && (!('completedAtIso' in data) || data.completedAtIso == null || (data.completedAtIso is string && data.completedAtIso.size() >= 10 && data.completedAtIso.size() <= 64))
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -681,7 +830,11 @@ service cloud.firestore {
           && incoming().businessId == existing().businessId
           && incoming().updatedAt == request.time
           && hasRole(businessId, ['owner', 'manager', 'stock_manager'])
-          && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'archivedAt', 'sellingPrice', 'unitCost', 'reorderLevel', 'name', 'nameRw', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'isActive', 'archivedAt', 'sellingPrice', 'unitCost', 'reorderLevel',
+            'name', 'nameRw', 'preferredSupplierId', 'leadTimeDays', 'safetyStockDays',
+            'targetCoverDays', 'moq', 'trackExpiry', 'fifoFefoPolicy', 'updatedAt'
+          ]);
       }
 
       // Inventory Balances
@@ -737,6 +890,16 @@ service cloud.firestore {
             || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
               && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
           );
+        allow update: if isValidId(businessId)
+          && isValidId(supplierId)
+          && isValidSupplierDoc(incoming(), businessId, supplierId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().businessId == existing().businessId
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager', 'accountant'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'tin', 'phone', 'email', 'address', 'isActive',
+            'leadTimeDays', 'reliabilityScore', 'qualityRating', 'moqDefault', 'paymentTerms'
+          ]);
       }
 
       // Purchases
@@ -937,6 +1100,95 @@ service cloud.firestore {
           && hasRole(businessId, ['owner'])
           && isValidEbmCredentialVaultDoc(incoming(), businessId, credId)
           && incoming().updatedAt == request.time;
+      }
+
+      // Inventory Batches (FIFO / FEFO & Expiry Risk Tracking)
+      match /inventoryBatches/{batchId} {
+        allow get: if isValidId(businessId) && isValidId(batchId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(batchId)
+          && isValidInventoryBatchDoc(incoming(), businessId, batchId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+            || (existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid)
+          );
+        allow update: if isValidId(businessId)
+          && isValidId(batchId)
+          && isValidInventoryBatchDoc(incoming(), businessId, batchId)
+          && incoming().businessId == existing().businessId
+          && incoming().branchId == existing().branchId
+          && incoming().productId == existing().productId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager', 'cashier'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['quantityRemaining', 'status', 'notes', 'updatedAt']);
+      }
+
+      // Smart Stock Alerts (View / Acknowledge / Resolve Lifecycle)
+      match /inventoryAlerts/{alertId} {
+        allow get: if isValidId(businessId) && isValidId(alertId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(alertId)
+          && isValidInventoryAlertDoc(incoming(), businessId, alertId)
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager', 'accountant', 'auditor']);
+        allow update: if isValidId(businessId)
+          && isValidId(alertId)
+          && isValidInventoryAlertDoc(incoming(), businessId, alertId)
+          && incoming().businessId == existing().businessId
+          && incoming().alertKey == existing().alertKey
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager', 'accountant', 'auditor'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'alertType', 'priority', 'status', 'productId', 'branchId',
+            'title', 'summary', 'metricValueRwf', 'actionNotes',
+            'actorUserId', 'actorName', 'updatedAtIso', 'updatedAt'
+          ]);
+      }
+
+      // Human-Approved Inter-Branch Stock Transfers
+      match /stockTransfers/{transferId} {
+        allow get: if isValidId(businessId) && isValidId(transferId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(transferId)
+          && isValidStockTransferDoc(incoming(), businessId, transferId)
+          && incoming().requestedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager']);
+        allow update: if isValidId(businessId)
+          && isValidId(transferId)
+          && isValidStockTransferDoc(incoming(), businessId, transferId)
+          && incoming().businessId == existing().businessId
+          && incoming().fromBranchId == existing().fromBranchId
+          && incoming().toBranchId == existing().toBranchId
+          && incoming().productId == existing().productId
+          && incoming().requestedByUid == existing().requestedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status in ['suggested', 'approved']
+          && hasRole(businessId, ['owner', 'manager', 'stock_manager'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'approvedByName', 'completedAtIso', 'reason', 'updatedAt'
+          ]);
+      }
+
+      // Append-Only Partial Sale Returns & EBM Credit Notes
+      match /saleReturns/{returnId} {
+        allow get: if isValidId(businessId) && isValidId(returnId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId)
+          && isValidId(returnId)
+          && isValidSaleReturnDoc(incoming(), businessId, returnId)
+          && incoming().createdAt == request.time
+          && hasRole(businessId, ['owner', 'manager']);
+        allow update, delete: if false;
       }
     }
   }

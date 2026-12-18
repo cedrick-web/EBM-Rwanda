@@ -1,9 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Lock, Plus, Search, Unlock } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Lock,
+  Plus,
+  Printer,
+  Search,
+  Unlock,
+  X,
+} from 'lucide-react';
 import { getTranslations } from '../domain/i18n';
 import { formatKigaliDateTime, formatRwf } from '../domain/money';
+import { buildZReportForSession } from '../domain/posAdvanced';
 import { hasPermission } from '../domain/security';
-import type { Language, PaymentMethod } from '../domain/types';
+import type { CashSession, Language, PaymentMethod } from '../domain/types';
 import { cloudApi, type WorkspaceBundle } from '../services/cloudCommerce';
 import { downloadCsv } from '../utils/csv';
 
@@ -29,6 +41,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const [expenseModal, setExpenseModal] = useState(false);
   const [closeSessionId, setCloseSessionId] = useState<string | null>(null);
   const [openModal, setOpenModal] = useState(false);
+  const [zReportSession, setZReportSession] = useState<CashSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -54,6 +67,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const openSession = workspace.cashSessions.find(
     (s) => s.branchId === selectedBranchId && s.status === 'open'
   );
+
+  const zReportData = useMemo(() => {
+    if (!zReportSession) return null;
+    return buildZReportForSession({
+      session: zReportSession,
+      sales: workspace.allBranchSales ?? workspace.sales,
+      saleReturns: workspace.saleReturns ?? [],
+      expenses: workspace.expenses,
+      branches: workspace.branches,
+    });
+  }, [
+    zReportSession,
+    workspace.allBranchSales,
+    workspace.sales,
+    workspace.saleReturns,
+    workspace.expenses,
+    workspace.branches,
+  ]);
 
   const filteredExpenses = useMemo(() => {
     const q = expSearch.trim().toLowerCase();
@@ -96,7 +127,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       });
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : language === 'rw' ? 'Kwandika igisohoka byanze.' : 'Unable to record expense');
+      setError(
+        err instanceof Error
+          ? err.message
+          : language === 'rw'
+            ? 'Kwandika igisohoka byanze.'
+            : 'Unable to record expense'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -116,7 +153,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setSessionNotes('');
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : language === 'rw' ? 'Gufungura isanduku byanze.' : 'Unable to open cash session');
+      setError(
+        err instanceof Error
+          ? err.message
+          : language === 'rw'
+            ? 'Gufungura isanduku byanze.'
+            : 'Unable to open cash session'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -133,7 +176,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       setSessionNotes('');
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : language === 'rw' ? 'Gufunga isanduku byanze.' : 'Unable to close cash session');
+      setError(
+        err instanceof Error
+          ? err.message
+          : language === 'rw'
+            ? 'Gufunga isanduku byanze.'
+            : 'Unable to close cash session'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +206,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="zreport-hide-sibling flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">{t.nav.finance}</h1>
           <p className="mt-1 text-xs text-slate-600">
@@ -197,7 +246,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       </div>
 
       {/* Cash Sessions */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section className="zreport-hide-sibling bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-slate-900">
             {language === 'rw' ? 'Igenzura ry’Isanduku y’Amafaranga (Cash Sessions)' : 'Cash Register Sessions'}
@@ -228,12 +277,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <th className="py-2.5 px-4 text-right">{language === 'rw' ? 'Ibiteganijwe' : 'Expected'}</th>
                 <th className="py-2.5 px-4 text-right">{language === 'rw' ? 'Ibyabonetse' : 'Actual'}</th>
                 <th className="py-2.5 px-4">{t.common.status}</th>
+                <th className="py-2.5 px-4 text-right">{t.common.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {workspace.cashSessions.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
                     {t.common.noData}
                   </td>
                 </tr>
@@ -259,6 +309,16 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         {cs.status.toUpperCase()}
                       </span>
                     </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setZReportSession(cs)}
+                        className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-semibold"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>{t.posAdvanced.zReportBtn}</span>
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -268,7 +328,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       </section>
 
       {/* Operating Expenses */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section className="zreport-hide-sibling bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="font-display text-sm font-semibold text-slate-900">
             {language === 'rw' ? 'Ibikoresho n’Inyishyu z’Ubucuruzi' : 'Operating Expenses'}
@@ -340,7 +400,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <div className="px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-600">
             <span className="font-mono tabular-nums">
               {t.pagination.showing} {(safePage - 1) * PAGE_SIZE + 1}–
-              {Math.min(safePage * PAGE_SIZE, filteredExpenses.length)} {t.pagination.of} {filteredExpenses.length}
+              {Math.min(safePage * PAGE_SIZE, filteredExpenses.length)} {t.pagination.of}{' '}
+              {filteredExpenses.length}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -472,6 +533,185 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <button type="submit" disabled={submitting} className="px-4 py-2 font-medium bg-amber-600 text-white rounded-lg disabled:opacity-50">{t.common.confirm}</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* End-of-Shift Z-Report Modal */}
+      {zReportData && (
+        <div
+          data-print-backdrop="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="z-report-modal-title"
+        >
+          <div
+            data-print-card="true"
+            className="bg-white border border-slate-200 rounded-xl max-w-lg w-full overflow-hidden my-auto"
+          >
+            <div className="no-print px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900" id="z-report-modal-title">
+                <FileText className="w-4 h-4 text-emerald-700" />
+                <span>{t.posAdvanced.zReportTitle}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setZReportSession(null)}
+                aria-label={t.common.close}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              id="z-report-printable"
+              data-print-sheet="zreport"
+              className="p-6 font-mono text-xs text-slate-800 space-y-4 max-h-[72vh] overflow-y-auto"
+            >
+              <div className="text-center border-b border-dashed border-slate-300 pb-3.5 space-y-1">
+                <div className="font-display text-base font-bold text-slate-900">
+                  {workspace.business.name}
+                </div>
+                <div>
+                  TIN: {workspace.business.tin} · {zReportData.branchName}
+                </div>
+                <div className="font-semibold text-emerald-800 uppercase">
+                  {t.posAdvanced.zReportTitle} ({zReportData.status})
+                </div>
+              </div>
+
+              <div className="space-y-1 border-b border-dashed border-slate-300 pb-3">
+                <div className="flex justify-between">
+                  <span>{language === 'rw' ? 'Umukozi:' : 'Cashier:'}</span>
+                  <span className="font-semibold">{zReportData.cashierName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{language === 'rw' ? 'Yafunguwe:' : 'Opened:'}</span>
+                  <span>{formatKigaliDateTime(zReportData.openedAt)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{language === 'rw' ? 'Yafunzwe:' : 'Closed:'}</span>
+                  <span>
+                    {zReportData.closedAt ? formatKigaliDateTime(zReportData.closedAt) : 'Active Shift'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1 border-b border-dashed border-slate-300 pb-3 tabular-nums">
+                <div className="flex justify-between">
+                  <span>{language === 'rw' ? 'Inyemezabuguzi Zemewe:' : 'Completed Sales:'}</span>
+                  <span className="font-semibold">{zReportData.salesCount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{t.posAdvanced.zReportVoidedCount}:</span>
+                  <span>{zReportData.voidedCount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>{t.posAdvanced.zReportReturnsCount}:</span>
+                  <span>{zReportData.returnsCount}</span>
+                </div>
+                <div className="flex justify-between pt-1">
+                  <span>{t.overview.grossSales}:</span>
+                  <span>{formatRwf(zReportData.grossSalesTotal)}</span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>{t.common.discount}:</span>
+                  <span>-{formatRwf(zReportData.discountsTotal)}</span>
+                </div>
+                <div className="flex justify-between text-rose-700">
+                  <span>{t.posAdvanced.creditNotesSection}:</span>
+                  <span>-{formatRwf(zReportData.returnsTotal)}</span>
+                </div>
+                <div className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-200">
+                  <span>{t.overview.netSales}:</span>
+                  <span>{formatRwf(zReportData.netSalesTotal)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700">
+                  <span>{t.overview.vatCollected}:</span>
+                  <span>{formatRwf(zReportData.vatCollected)}</span>
+                </div>
+                {zReportData.localLevyCollected > 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>{t.posTax.localLevy}:</span>
+                    <span>{formatRwf(zReportData.localLevyCollected)}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1 border-b border-dashed border-slate-300 pb-3 tabular-nums">
+                <div className="font-sans font-semibold text-slate-900 pb-1">
+                  {t.posAdvanced.zReportTenderBreakdown}
+                </div>
+                {(Object.keys(zReportData.paymentTotals) as PaymentMethod[]).map((method) => (
+                  <div key={method} className="flex justify-between">
+                    <span>{t.paymentMethods[method]}</span>
+                    <span>{formatRwf(zReportData.paymentTotals[method])}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1 tabular-nums">
+                <div className="font-sans font-semibold text-slate-900 pb-1">
+                  {t.posAdvanced.zReportCashDrawer}
+                </div>
+                <div className="flex justify-between">
+                  <span>{language === 'rw' ? 'Amafaranga y’Itangira:' : 'Opening Float:'}</span>
+                  <span>{formatRwf(zReportData.openingAmount)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700">
+                  <span>{language === 'rw' ? '+ Ibyagurishijwe Cash:' : '+ Cash Sales:'}</span>
+                  <span>{formatRwf(zReportData.paymentTotals.cash)}</span>
+                </div>
+                <div className="flex justify-between text-rose-700">
+                  <span>{t.posAdvanced.zReportCashRefunds}:</span>
+                  <span>-{formatRwf(zReportData.cashRefundsTotal)}</span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>{language === 'rw' ? '- Ibikoresho bya Cash:' : '- Cash Expenses:'}</span>
+                  <span>-{formatRwf(zReportData.cashExpensesTotal)}</span>
+                </div>
+                <div className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-200">
+                  <span>{language === 'rw' ? 'Ibiteganijwe mu Isanduku:' : 'Expected Drawer:'}</span>
+                  <span>{formatRwf(zReportData.expectedCashDrawer)}</span>
+                </div>
+                {zReportData.actualCashDrawer !== null && (
+                  <>
+                    <div className="flex justify-between">
+                      <span>{language === 'rw' ? 'Ibyabazwe:' : 'Actual Counted:'}</span>
+                      <span>{formatRwf(zReportData.actualCashDrawer)}</span>
+                    </div>
+                    <div
+                      className={`flex justify-between font-bold ${
+                        (zReportData.variance ?? 0) === 0 ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      <span>{language === 'rw' ? 'Ikinyuranyo (Variance):' : 'Variance:'}</span>
+                      <span>{formatRwf(zReportData.variance ?? 0)}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="no-print px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 rounded-lg inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{t.posAdvanced.zReportPrint}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZReportSession(null)}
+                className="px-4 py-2 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg"
+              >
+                {t.common.close}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

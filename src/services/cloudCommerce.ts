@@ -15,13 +15,27 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { clampLocalLevyRate, roundRwf } from '../domain/money';
+import {
+  KIGALI_ANOMALY_MOVEMENTS_SEED,
+  KIGALI_BRANCHES_SEED,
+  KIGALI_CATEGORIES_SEED,
+  KIGALI_PRODUCTS_SEED,
+  KIGALI_PURCHASES_SEED,
+  KIGALI_SALES_TIMELINE,
+  KIGALI_SUPPLIERS_SEED,
+} from '../domain/kigaliSeedData';
+import { calculateCheckoutTaxSummary, clampLocalLevyRate, roundRwf } from '../domain/money';
 import {
   type QueuedOfflineSale,
   applyOptimisticSaleToBalances,
   createOfflineQueuedSale,
   isNetworkUnavailableError,
 } from '../domain/offlineQueue';
+import {
+  calculatePartialReturnSummary,
+  getSalePaymentAllocations,
+  validateAndSummarizeSplitPayments,
+} from '../domain/posAdvanced';
 import { hasPermission } from '../domain/security';
 import type {
   AiMitigationPlan,
@@ -38,7 +52,13 @@ import type {
   EbmDeviceType,
   EbmVaultSummary,
   Expense,
+  InventoryAlertPriority,
+  InventoryAlertRecord,
+  InventoryAlertStatus,
+  InventoryAlertType,
   InventoryBalance,
+  InventoryBatch,
+  InventoryBatchStatus,
   Language,
   MembershipRole,
   PaymentMethod,
@@ -51,7 +71,11 @@ import type {
   RiskStatus,
   Sale,
   SaleItem,
+  SaleReturnItem,
+  SaleReturnRecord,
+  SplitPaymentAllocation,
   StockMovement,
+  StockTransferRecord,
   Supplier,
   TaxCategory,
   TaxMode,
@@ -75,15 +99,23 @@ export interface WorkspaceBundle {
   categories: Category[];
   products: Product[];
   inventoryBalances: InventoryBalance[];
+  allBranchBalances: InventoryBalance[];
   stockMovements: StockMovement[];
+  allBranchStockMovements: StockMovement[];
   suppliers: Supplier[];
   purchases: Purchase[];
+  allBranchPurchases: Purchase[];
   customers: Customer[];
   customerLedger: CustomerLedgerEntry[];
   sales: Sale[];
+  allBranchSales: Sale[];
+  saleReturns?: SaleReturnRecord[];
   expenses: Expense[];
   cashSessions: CashSession[];
   riskCases: RiskCaseRecord[];
+  inventoryBatches: InventoryBatch[];
+  inventoryAlerts: InventoryAlertRecord[];
+  stockTransfers: StockTransferRecord[];
   team: UserProfile[];
   summary: DashboardSummary;
   ebmVault?: EbmVaultSummary | null;
@@ -218,7 +250,8 @@ function computeSummary(
   branchExpenses: Expense[],
   balances: InventoryBalance[],
   products: Product[],
-  customerLedger: CustomerLedgerEntry[]
+  customerLedger: CustomerLedgerEntry[],
+  branchReturns: SaleReturnRecord[] = []
 ): DashboardSummary {
   const validSales = activeSales.filter((s) => s.status !== 'voided');
 
@@ -242,13 +275,37 @@ function computeSummary(
     vatCollected += sale.taxTotal;
     localLevyCollected += sale.localLevyAmount ?? 0;
     cogsTotal += sale.cogsTotal;
-    paymentTotals[sale.paymentMethod] = (paymentTotals[sale.paymentMethod] ?? 0) + sale.total;
+    for (const alloc of getSalePaymentAllocations(sale)) {
+      paymentTotals[alloc.method] = (paymentTotals[alloc.method] ?? 0) + alloc.amount;
+    }
   }
 
-  const netSales = validSales.reduce(
+  let returnsTotal = 0;
+  let returnsVat = 0;
+  let returnsLevy = 0;
+  let returnsCogs = 0;
+  for (const ret of branchReturns) {
+    returnsTotal += ret.refundTotal;
+    returnsVat += ret.refundVat;
+    returnsLevy += ret.refundLevy;
+    returnsCogs += ret.refundCogs;
+    paymentTotals[ret.refundMethod] = Math.max(
+      0,
+      (paymentTotals[ret.refundMethod] ?? 0) - ret.refundTotal
+    );
+  }
+
+  grossSales = Math.max(0, grossSales - returnsTotal);
+  vatCollected = Math.max(0, vatCollected - returnsVat);
+  localLevyCollected = Math.max(0, localLevyCollected - returnsLevy);
+  cogsTotal = Math.max(0, cogsTotal - returnsCogs);
+
+  const rawNetSales = validSales.reduce(
     (acc, s) => acc + (s.total - s.taxTotal - (s.localLevyAmount ?? 0)),
     0
   );
+  const returnsNet = branchReturns.reduce((acc, r) => acc + r.refundSubtotal, 0);
+  const netSales = Math.max(0, rawNetSales - returnsNet);
   const grossProfit = netSales - cogsTotal;
   const operatingExpenses = branchExpenses.reduce((acc, e) => acc + e.amount, 0);
   const netOperatingIncome = grossProfit - operatingExpenses;
@@ -293,42 +350,90 @@ function computeSummary(
 }
 
 async function overlayOfflineQueueOnBundle(bundle: WorkspaceBundle): Promise<WorkspaceBundle> {
-  const queued = await getQueuedSalesForBusiness(bundle.business.id);
-  if (queued.length === 0) return bundle;
+  const safeAllBalances = bundle.allBranchBalances ?? bundle.inventoryBalances;
+  const safeAllSales = bundle.allBranchSales ?? bundle.sales;
+  const safeBundle: WorkspaceBundle = {
+    ...bundle,
+    allBranchBalances: safeAllBalances,
+    allBranchStockMovements: bundle.allBranchStockMovements ?? bundle.stockMovements,
+    allBranchPurchases: bundle.allBranchPurchases ?? bundle.purchases,
+    allBranchSales: safeAllSales,
+    saleReturns: bundle.saleReturns ?? [],
+    inventoryBatches: bundle.inventoryBatches ?? [],
+    inventoryAlerts: bundle.inventoryAlerts ?? [],
+    stockTransfers: bundle.stockTransfers ?? [],
+  };
 
-  let balances = bundle.inventoryBalances;
+  const queued = await getQueuedSalesForBusiness(safeBundle.business.id);
+  if (queued.length === 0) return safeBundle;
+
+  let balances = safeBundle.inventoryBalances;
+  let allBalances = safeBundle.allBranchBalances;
   const visibleQueuedSales: Sale[] = [];
-  const existingKeys = new Set(bundle.sales.map((s) => s.idempotencyKey));
+  const allQueuedSales: Sale[] = [];
+  const existingKeys = new Set(safeBundle.allBranchSales.map((s) => s.idempotencyKey));
 
   for (const item of queued) {
     if (existingKeys.has(item.payload.idempotencyKey)) continue;
-    if (!bundle.activeBranchId || item.branchId === bundle.activeBranchId) {
+    allQueuedSales.push(item.previewSale);
+    if (!safeBundle.activeBranchId || item.branchId === safeBundle.activeBranchId) {
       visibleQueuedSales.push(item.previewSale);
     }
     balances = applyOptimisticSaleToBalances(
       balances,
       item.branchId,
       item.payload.items,
-      bundle.business.allowNegativeStock,
+      safeBundle.business.allowNegativeStock,
+      item.createdAt
+    );
+    allBalances = applyOptimisticSaleToBalances(
+      allBalances,
+      item.branchId,
+      item.payload.items,
+      safeBundle.business.allowNegativeStock,
       item.createdAt
     );
   }
 
-  const mergedSales = [...visibleQueuedSales.reverse(), ...bundle.sales];
+  const mergedSales = [...visibleQueuedSales.reverse(), ...safeBundle.sales];
+  const mergedAllSales = [...allQueuedSales.reverse(), ...safeBundle.allBranchSales];
   const summary = computeSummary(
     mergedSales,
-    bundle.expenses,
+    safeBundle.expenses,
     balances,
-    bundle.products,
-    bundle.customerLedger
+    safeBundle.products,
+    safeBundle.customerLedger,
+    safeBundle.saleReturns ?? []
   );
 
   return {
-    ...bundle,
+    ...safeBundle,
     inventoryBalances: balances,
+    allBranchBalances: allBalances,
     sales: mergedSales,
+    allBranchSales: mergedAllSales,
     summary,
   };
+}
+
+function readSavedBootSession(uid: string): BootstrapResult | null {
+  if (typeof window === 'undefined') return null;
+  const saved = window.localStorage.getItem(`sms_rwanda_boot_${uid}`);
+  if (!saved) return null;
+  try {
+    return JSON.parse(saved) as BootstrapResult;
+  } catch {
+    return null;
+  }
+}
+
+function saveBootSession(uid: string, boot: BootstrapResult): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`sms_rwanda_boot_${uid}`, JSON.stringify(boot));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export const cloudApi = {
@@ -355,7 +460,7 @@ export const cloudApi = {
           typeof data.activeBusinessId === 'string' && data.activeBusinessId
             ? data.activeBusinessId
             : null;
-      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+      } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         await setDoc(userRef, {
           uid,
           displayName,
@@ -365,7 +470,7 @@ export const cloudApi = {
           updatedAt: serverTimestamp(),
         });
       }
-      if (typeof navigator === 'undefined' || navigator.onLine) {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         void setDoc(
           piiRef,
           {
@@ -379,15 +484,9 @@ export const cloudApi = {
         });
       }
     } catch (err) {
-      if (typeof window !== 'undefined') {
-        const saved = window.localStorage.getItem(`sms_rwanda_boot_${uid}`);
-        if (saved && isNetworkUnavailableError(err)) {
-          try {
-            return JSON.parse(saved) as BootstrapResult;
-          } catch {
-            // Fall through
-          }
-        }
+      if (isNetworkUnavailableError(err)) {
+        const cachedBoot = readSavedBootSession(uid);
+        if (cachedBoot) return cachedBoot;
       }
       handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
     }
@@ -408,9 +507,7 @@ export const cloudApi = {
             role: (memData.role as MembershipRole) ?? 'cashier',
             preferredLanguage,
           };
-          if (typeof window !== 'undefined') {
-            window.localStorage.setItem(`sms_rwanda_boot_${uid}`, JSON.stringify(ready));
-          }
+          saveBootSession(uid, ready);
           return ready;
         }
         if (bizSnap.exists() && bizSnap.data().ownerUid === uid) {
@@ -420,24 +517,16 @@ export const cloudApi = {
             role: 'owner',
             preferredLanguage,
           };
-          if (typeof window !== 'undefined') {
-            window.localStorage.setItem(`sms_rwanda_boot_${uid}`, JSON.stringify(ready));
-          }
+          saveBootSession(uid, ready);
           return ready;
         }
       } catch (err) {
         if (err instanceof Error && err.message.startsWith('ACCOUNT_SUSPENDED')) {
           throw err;
         }
-        if (typeof window !== 'undefined' && isNetworkUnavailableError(err)) {
-          const saved = window.localStorage.getItem(`sms_rwanda_boot_${uid}`);
-          if (saved) {
-            try {
-              return JSON.parse(saved) as BootstrapResult;
-            } catch {
-              // Fall through
-            }
-          }
+        if (isNetworkUnavailableError(err)) {
+          const cachedBoot = readSavedBootSession(uid);
+          if (cachedBoot) return cachedBoot;
         }
         handleFirestoreError(err, OperationType.GET, `businesses/${activeBusinessId}/members/${uid}`);
       }
@@ -484,14 +573,20 @@ export const cloudApi = {
           });
           await batch.commit();
 
-          return {
+          const ready: BootstrapResult = {
             status: 'ready',
             businessId: bizId,
             role,
             preferredLanguage,
           };
+          saveBootSession(uid, ready);
+          return ready;
         }
       } catch (err) {
+        if (isNetworkUnavailableError(err)) {
+          const cachedBoot = readSavedBootSession(uid);
+          if (cachedBoot) return cachedBoot;
+        }
         handleFirestoreError(err, OperationType.LIST, 'invitations');
       }
     }
@@ -512,14 +607,20 @@ export const cloudApi = {
           preferredLanguage,
           updatedAt: serverTimestamp(),
         });
-        return {
+        const ready: BootstrapResult = {
           status: 'ready',
           businessId: bizId,
           role: 'owner',
           preferredLanguage,
         };
+        saveBootSession(uid, ready);
+        return ready;
       }
     } catch (err) {
+      if (isNetworkUnavailableError(err)) {
+        const cachedBoot = readSavedBootSession(uid);
+        if (cachedBoot) return cachedBoot;
+      }
       handleFirestoreError(err, OperationType.LIST, 'businesses');
     }
 
@@ -527,6 +628,7 @@ export const cloudApi = {
   },
 
   async updateUserLanguage(uid: string, preferredLanguage: Language): Promise<void> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const userRef = doc(db, 'users', uid);
     try {
       const snap = await getDoc(userRef);
@@ -538,6 +640,7 @@ export const cloudApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      if (isNetworkUnavailableError(err)) return;
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
     }
   },
@@ -699,113 +802,46 @@ export const cloudApi = {
     const tin = '104829310';
     const sdcId = 'SDC001048293';
     const mrc = 'MRC-RW-004821';
+    const nowMs = Date.now();
+    const MS_PER_DAY = 86_400_000;
+    const prodSeedMap = new Map(KIGALI_PRODUCTS_SEED.map((p) => [p.id, p]));
 
-    const productsSeed: Array<{
-      id: string;
-      categoryId: string;
-      name: string;
-      nameRw: string;
-      sku: string;
-      barcode: string;
-      unit: string;
-      unitCost: number;
-      sellingPrice: number;
-      reorderLevel: number;
-      taxCategory: TaxCategory;
-      hqQty: number;
-      nyaQty: number;
-    }> = [
-      { id: 'prd_inyange_milk', categoryId: 'cat_beverages', name: 'Inyange Fresh Milk 1L', nameRw: 'Amata ya Inyange 1L', sku: 'INY-1001', barcode: '6161100140011', unit: 'pack', unitCost: 1100, sellingPrice: 1500, reorderLevel: 20, taxCategory: 'A_EXEMPT', hqQty: 51, nyaQty: 28 },
-      { id: 'prd_gorilla_coffee', categoryId: 'cat_beverages', name: 'Gorilla Highland Coffee 250g', nameRw: 'Ikawa ya Gorilla 250g', sku: 'GOR-2004', barcode: '6161100250048', unit: 'bag', unitCost: 4200, sellingPrice: 6500, reorderLevel: 12, taxCategory: 'B_VAT_18', hqQty: 23, nyaQty: 14 },
-      { id: 'prd_azam_flour', categoryId: 'cat_groceries', name: 'Azam Wheat Flour 2kg', nameRw: 'Ifarini ya Azam 2kg', sku: 'AZM-3002', barcode: '6161100300201', unit: 'bag', unitCost: 2300, sellingPrice: 3000, reorderLevel: 18, taxCategory: 'A_EXEMPT', hqQty: 40, nyaQty: 22 },
-      { id: 'prd_basmati_rice', categoryId: 'cat_groceries', name: 'Kigali Gold Rice 5kg', nameRw: 'Umuceri wa Kigali Gold 5kg', sku: 'RIC-3015', barcode: '6161100301505', unit: 'sack', unitCost: 6800, sellingPrice: 8800, reorderLevel: 15, taxCategory: 'A_EXEMPT', hqQty: 31, nyaQty: 16 },
-      { id: 'prd_cooking_oil', categoryId: 'cat_groceries', name: 'Sunflower Cooking Oil 2L', nameRw: 'Amavuta yo guteka 2L', sku: 'OIL-3044', barcode: '6161100304401', unit: 'bottle', unitCost: 4100, sellingPrice: 5500, reorderLevel: 14, taxCategory: 'B_VAT_18', hqQty: 22, nyaQty: 12 },
-      { id: 'prd_inyange_water', categoryId: 'cat_beverages', name: 'Inyange Mineral Water 1.5L', nameRw: 'Amazi ya Inyange 1.5L', sku: 'WAT-1015', barcode: '6161100101500', unit: 'bottle', unitCost: 450, sellingPrice: 700, reorderLevel: 30, taxCategory: 'B_VAT_18', hqQty: 91, nyaQty: 48 },
-      { id: 'prd_solar_lamp', categoryId: 'cat_hardware', name: 'EcoSolar Home Lantern', nameRw: 'Itara rya Solar Eco', sku: 'SOL-5008', barcode: '6161100500802', unit: 'unit', unitCost: 11500, sellingPrice: 16500, reorderLevel: 6, taxCategory: 'C_ZERO', hqQty: 4, nyaQty: 9 },
-      { id: 'prd_extension_cord', categoryId: 'cat_hardware', name: 'Surge Protected Power Strip 4-Way', nameRw: 'Rallonge y’Amashanyarazi 4-Way', sku: 'ELC-5021', barcode: '6161100502103', unit: 'unit', unitCost: 6200, sellingPrice: 9500, reorderLevel: 8, taxCategory: 'B_VAT_18', hqQty: 7, nyaQty: 10 },
-      { id: 'prd_sulfo_soap', categoryId: 'cat_cosmetics', name: 'Sulfo Family Soap Pack (4x)', nameRw: 'Isabune ya Sulfo (4)', sku: 'SLF-4010', barcode: '6161100401009', unit: 'pack', unitCost: 1800, sellingPrice: 2600, reorderLevel: 20, taxCategory: 'B_VAT_18', hqQty: 35, nyaQty: 20 },
-      { id: 'prd_hand_sanitizer', categoryId: 'cat_cosmetics', name: 'Kigali Care Gel 500ml', nameRw: 'Umuti w’Intoki 500ml', sku: 'HYG-4022', barcode: '6161100402204', unit: 'bottle', unitCost: 2200, sellingPrice: 3500, reorderLevel: 10, taxCategory: 'B_VAT_18', hqQty: 18, nyaQty: 15 },
-    ];
+    // Seal all multi-day historical EBM receipts via server crypto endpoints
+    const sealedSales = await Promise.all(
+      KIGALI_SALES_TIMELINE.map((s) => {
+        const tsIso = new Date(nowMs - s.daysAgo * MS_PER_DAY).toISOString();
+        return callServerCrypto<SealedEbmResponse>('/api/crypto/seal-ebm', {
+          businessId: bizId,
+          tin,
+          sdcId,
+          mrc,
+          receiptPrefix: 'KPR',
+          receiptCounter: s.receiptCounter,
+          taxMode: 'inclusive',
+          customerTin: s.customerTin,
+          discountTotal: 0,
+          role: 'owner',
+          timestampOverride: tsIso,
+          items: s.items.map((item) => {
+            const prod = prodSeedMap.get(item.productId)!;
+            return {
+              productId: prod.id,
+              productName: prod.nameRw,
+              sku: prod.sku,
+              quantity: item.quantity,
+              unitPrice: prod.sellingPrice,
+              unitCostSnapshot: prod.unitCost,
+              taxCategory: prod.taxCategory,
+            };
+          }),
+        }).then((sealed) => ({ seed: s, sealed, tsIso }));
+      })
+    );
 
-    // Seal 2 EBM sales via server crypto endpoints
-    const [sale1Sealed, sale2Sealed] = await Promise.all([
-      callServerCrypto<SealedEbmResponse>('/api/crypto/seal-ebm', {
-        businessId: bizId,
-        tin,
-        sdcId,
-        mrc,
-        receiptPrefix: 'KPR',
-        receiptCounter: 101,
-        taxMode: 'inclusive',
-        customerTin: '105441209',
-        discountTotal: 0,
-        role: 'owner',
-        items: [
-          {
-            productId: 'prd_gorilla_coffee',
-            productName: 'Ikawa ya Gorilla 250g',
-            sku: 'GOR-2004',
-            quantity: 3,
-            unitPrice: 6500,
-            unitCostSnapshot: 4200,
-            taxCategory: 'B_VAT_18',
-          },
-          {
-            productId: 'prd_inyange_milk',
-            productName: 'Amata ya Inyange 1L',
-            sku: 'INY-1001',
-            quantity: 3,
-            unitPrice: 1500,
-            unitCostSnapshot: 1100,
-            taxCategory: 'A_EXEMPT',
-          },
-        ],
-      }),
-      callServerCrypto<SealedEbmResponse>('/api/crypto/seal-ebm', {
-        businessId: bizId,
-        tin,
-        sdcId,
-        mrc,
-        receiptPrefix: 'KPR',
-        receiptCounter: 102,
-        taxMode: 'inclusive',
-        customerTin: null,
-        discountTotal: 0,
-        role: 'owner',
-        items: [
-          {
-            productId: 'prd_cooking_oil',
-            productName: 'Amavuta yo guteka 2L',
-            sku: 'OIL-3044',
-            quantity: 2,
-            unitPrice: 5500,
-            unitCostSnapshot: 4100,
-            taxCategory: 'B_VAT_18',
-          },
-          {
-            productId: 'prd_basmati_rice',
-            productName: 'Umuceri wa Kigali Gold 5kg',
-            sku: 'RIC-3015',
-            quantity: 1,
-            unitPrice: 8800,
-            unitCostSnapshot: 6800,
-            taxCategory: 'A_EXEMPT',
-          },
-          {
-            productId: 'prd_inyange_water',
-            productName: 'Amazi ya Inyange 1.5L',
-            sku: 'WAT-1015',
-            quantity: 5,
-            unitPrice: 700,
-            unitCostSnapshot: 450,
-            taxCategory: 'B_VAT_18',
-          },
-        ],
-      }),
-    ]);
-
-    const sale1Id = genId('sal');
-    const sale2Id = genId('sal');
+    const latestTwo = sealedSales.slice(-2);
+    const cashSalesTotalToday = sealedSales
+      .filter((entry) => entry.seed.daysAgo === 0 && entry.seed.paymentMethod === 'cash')
+      .reduce((acc, entry) => acc + entry.sealed.total, 0);
 
     const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
       initialSequence: 0,
@@ -818,45 +854,31 @@ export const cloudApi = {
           entityType: 'business',
           entityId: bizId,
           severity: 'info',
-          summary: 'Initialized Cloud Firestore, Firebase Auth, AES-256-GCM encryption, and SHA-256 audit chain',
+          summary:
+            'Initialized Cloud Firestore, Firebase Auth, AES-256-GCM encryption, and SHA-256 audit chain',
           metadataSafe: { tin, taxMode: 'inclusive', ebmMode: 'sandbox_simulation' },
         },
-        {
+        ...latestTwo.map((entry) => ({
           businessId: bizId,
-          branchId: branchHq,
+          branchId: entry.seed.branchId,
           action: 'SALE_FINALIZED',
           entityType: 'sale',
-          entityId: sale1Id,
-          severity: 'info',
-          summary: `Issued EBM receipt ${sale1Sealed.receiptNumber} (${sale1Sealed.total} RWF via mtn_momo)`,
+          entityId: entry.seed.id,
+          severity: 'info' as const,
+          summary: `Issued EBM receipt ${entry.sealed.receiptNumber} (${entry.sealed.total} RWF via ${entry.seed.paymentMethod})`,
           metadataSafe: {
-            receiptNumber: sale1Sealed.receiptNumber,
-            totalRwf: sale1Sealed.total,
-            taxRwf: sale1Sealed.taxTotal,
-            paymentMethod: 'mtn_momo',
-            ebmSignature: sale1Sealed.ebm.receiptSignature,
+            receiptNumber: entry.sealed.receiptNumber,
+            totalRwf: entry.sealed.total,
+            taxRwf: entry.sealed.taxTotal,
+            paymentMethod: entry.seed.paymentMethod,
+            ebmSignature: entry.sealed.ebm.receiptSignature,
           },
-        },
-        {
-          businessId: bizId,
-          branchId: branchHq,
-          action: 'SALE_FINALIZED',
-          entityType: 'sale',
-          entityId: sale2Id,
-          severity: 'info',
-          summary: `Issued EBM receipt ${sale2Sealed.receiptNumber} (${sale2Sealed.total} RWF via cash)`,
-          metadataSafe: {
-            receiptNumber: sale2Sealed.receiptNumber,
-            totalRwf: sale2Sealed.total,
-            taxRwf: sale2Sealed.taxTotal,
-            paymentMethod: 'cash',
-            ebmSignature: sale2Sealed.ebm.receiptSignature,
-          },
-        },
+        })),
       ],
     });
 
     const batch = writeBatch(db);
+    const openingTs = Timestamp.fromDate(new Date(nowMs - 36 * MS_PER_DAY));
 
     batch.set(doc(db, 'businesses', bizId), {
       id: bizId,
@@ -880,8 +902,8 @@ export const cloudApi = {
       receiptFooter: 'Murakoze guhaha! Inyemezabuguzi yemejwe na RRA EBM v2.1.',
       allowNegativeStock: false,
       ownerUid: uid,
-      nextReceiptCounter: 103,
-      createdAt: serverTimestamp(),
+      nextReceiptCounter: 111,
+      createdAt: openingTs,
       updatedAt: serverTimestamp(),
     });
 
@@ -897,48 +919,29 @@ export const cloudApi = {
       role: 'owner',
       status: 'active',
       preferredLanguage,
-      createdAt: serverTimestamp(),
+      createdAt: openingTs,
       updatedAt: serverTimestamp(),
     });
 
-    batch.set(doc(db, 'businesses', bizId, 'branches', branchHq), {
-      id: branchHq,
-      businessId: bizId,
-      name: 'Kigali Heights (HQ)',
-      code: 'KGL-HQ',
-      phone: '+250 788 310 450',
-      address: 'Kigali Heights, Kimihurura',
-      isActive: true,
-      createdAt: serverTimestamp(),
-    });
+    for (const br of KIGALI_BRANCHES_SEED) {
+      batch.set(doc(db, 'businesses', bizId, 'branches', br.id), {
+        ...br,
+        businessId: bizId,
+        isActive: true,
+        createdAt: openingTs,
+      });
+    }
 
-    batch.set(doc(db, 'businesses', bizId, 'branches', branchNya), {
-      id: branchNya,
-      businessId: bizId,
-      name: 'Nyabugogo Trade Hub',
-      code: 'NYB-02',
-      phone: '+250 788 310 499',
-      address: 'Nyabugogo Market Rd, Nyarugenge',
-      isActive: true,
-      createdAt: serverTimestamp(),
-    });
-
-    const categoriesSeed = [
-      { id: 'cat_beverages', name: 'Beverages & Dairy', nameRw: 'Ibinyobwa n’Amata', description: 'Inyange, Bralirwa, coffee and tea' },
-      { id: 'cat_groceries', name: 'Staple Groceries', nameRw: 'Ibiribwa by’Ibanze', description: 'Flour, rice, cooking oil, sugar' },
-      { id: 'cat_hardware', name: 'Hardware & Home', nameRw: 'Ibikoresho by’Inzu', description: 'Solar lamps, tools, electrical' },
-      { id: 'cat_cosmetics', name: 'Personal Care', nameRw: 'Isuku n’Ubuzima', description: 'Soaps, lotions, hygiene' },
-    ];
-    for (const c of categoriesSeed) {
+    for (const c of KIGALI_CATEGORIES_SEED) {
       batch.set(doc(db, 'businesses', bizId, 'categories', c.id), {
         ...c,
         businessId: bizId,
         isActive: true,
-        createdAt: serverTimestamp(),
+        createdAt: openingTs,
       });
     }
 
-    for (const p of productsSeed) {
+    for (const p of KIGALI_PRODUCTS_SEED) {
       batch.set(doc(db, 'businesses', bizId, 'products', p.id), {
         id: p.id,
         businessId: bizId,
@@ -954,7 +957,14 @@ export const cloudApi = {
         taxCategory: p.taxCategory,
         isActive: true,
         archivedAt: null,
-        createdAt: serverTimestamp(),
+        preferredSupplierId: p.preferredSupplierId,
+        leadTimeDays: p.leadTimeDays,
+        safetyStockDays: p.safetyStockDays,
+        targetCoverDays: p.targetCoverDays,
+        moq: p.moq,
+        trackExpiry: p.trackExpiry,
+        fifoFefoPolicy: p.fifoFefoPolicy,
+        createdAt: openingTs,
         updatedAt: serverTimestamp(),
       });
 
@@ -988,44 +998,139 @@ export const cloudApi = {
           reason: 'Opening verified physical stock count',
           actorUserId: uid,
           actorName: displayName,
-          createdAt: serverTimestamp(),
+          createdAt: openingTs,
         });
       }
     }
 
-    const suppliersSeed = [
-      { id: 'sup_inyange', name: 'Inyange Industries Ltd', tin: '100024891', phone: '+250 788 301 900', email: 'orders@inyange.rw', address: 'Masaka, Kicukiro, Kigali' },
-      { id: 'sup_bakhresa', name: 'Bakhresa Grain Milling Rwanda', tin: '102994012', phone: '+250 788 308 112', email: 'sales@bakhresa.rw', address: 'Kigali Special Economic Zone' },
-      { id: 'sup_sulfo', name: 'Sulfo Rwanda Industries', tin: '100001824', phone: '+250 788 300 410', email: 'supply@sulfo.rw', address: 'Nyarugenge, Kigali' },
+    for (const anom of KIGALI_ANOMALY_MOVEMENTS_SEED) {
+      const prod = prodSeedMap.get(anom.productId)!;
+      batch.set(doc(db, 'businesses', bizId, 'stockMovements', anom.id), {
+        id: anom.id,
+        businessId: bizId,
+        branchId: anom.branchId,
+        productId: prod.id,
+        productName: prod.nameRw,
+        movementType: anom.movementType,
+        quantityDelta: anom.quantityDelta,
+        balanceAfter: anom.balanceAfter,
+        unitCostSnapshot: prod.unitCost,
+        sourceType: 'adjustment',
+        sourceId: anom.id,
+        reason: anom.reason,
+        actorUserId: uid,
+        actorName: displayName,
+        createdAt: Timestamp.fromDate(new Date(nowMs - anom.daysAgo * MS_PER_DAY)),
+      });
+    }
+
+    const seedBatches = [
+      {
+        id: 'bat_milk_hq_1',
+        branchId: branchHq,
+        productId: 'prd_inyange_milk',
+        batchNumber: 'INY-2605A',
+        quantityReceived: 30,
+        quantityRemaining: 14,
+        unitCost: 1100,
+        receivedAtIso: new Date(nowMs - 14 * MS_PER_DAY).toISOString(),
+        expiryDateIso: new Date(nowMs + 10 * MS_PER_DAY).toISOString().slice(0, 10),
+        supplierId: 'sup_inyange',
+        sourcePurchaseId: 'pur_seed_001',
+        status: 'active',
+        notes: 'Early expiry batch - FEFO dispatch priority',
+      },
+      {
+        id: 'bat_milk_nya_2',
+        branchId: branchNya,
+        productId: 'prd_inyange_milk',
+        batchNumber: 'INY-2606B',
+        quantityReceived: 20,
+        quantityRemaining: 5,
+        unitCost: 1100,
+        receivedAtIso: new Date(nowMs - 3 * MS_PER_DAY).toISOString(),
+        expiryDateIso: new Date(nowMs + 35 * MS_PER_DAY).toISOString().slice(0, 10),
+        supplierId: 'sup_inyange',
+        sourcePurchaseId: 'pur_seed_001',
+        status: 'active',
+        notes: 'Fresh stock from Masaka plant',
+      },
+      {
+        id: 'bat_oil_nya_1',
+        branchId: branchNya,
+        productId: 'prd_cooking_oil',
+        batchNumber: 'OIL-2601C',
+        quantityReceived: 12,
+        quantityRemaining: 12,
+        unitCost: 4100,
+        receivedAtIso: new Date(nowMs - 25 * MS_PER_DAY).toISOString(),
+        expiryDateIso: new Date(nowMs + 18 * MS_PER_DAY).toISOString().slice(0, 10),
+        supplierId: 'sup_bakhresa',
+        sourcePurchaseId: 'pur_seed_002',
+        status: 'active',
+        notes: 'Monitor shelf rotation',
+      },
+      {
+        id: 'bat_gel_hq_1',
+        branchId: branchHq,
+        productId: 'prd_hand_sanitizer',
+        batchNumber: 'HYG-2602D',
+        quantityReceived: 24,
+        quantityRemaining: 24,
+        unitCost: 2200,
+        receivedAtIso: new Date(nowMs - 34 * MS_PER_DAY).toISOString(),
+        expiryDateIso: new Date(nowMs + 28 * MS_PER_DAY).toISOString().slice(0, 10),
+        supplierId: 'sup_sulfo',
+        sourcePurchaseId: 'pur_seed_003',
+        status: 'active',
+        notes: 'Slow-moving batch nearing shelf promotion window',
+      },
     ];
-    for (const sup of suppliersSeed) {
+    for (const bat of seedBatches) {
+      batch.set(doc(db, 'businesses', bizId, 'inventoryBatches', bat.id), {
+        ...bat,
+        businessId: bizId,
+        createdAt: openingTs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const sup of KIGALI_SUPPLIERS_SEED) {
       batch.set(doc(db, 'businesses', bizId, 'suppliers', sup.id), {
         ...sup,
         businessId: bizId,
         isActive: true,
-        createdAt: serverTimestamp(),
+        createdAt: openingTs,
       });
     }
 
-    batch.set(doc(db, 'businesses', bizId, 'purchases', 'pur_seed_001'), {
-      id: 'pur_seed_001',
-      businessId: bizId,
-      branchId: branchHq,
-      supplierId: 'sup_inyange',
-      supplierName: 'Inyange Industries Ltd',
-      referenceNumber: 'PO-2026-1101',
-      status: 'received',
-      subtotal: 120000,
-      total: 120000,
-      items: [
-        { id: 'pi_1', productId: 'prd_inyange_milk', productName: 'Amata ya Inyange 1L', quantity: 60, unitCost: 1100, lineTotal: 66000 },
-        { id: 'pi_2', productId: 'prd_inyange_water', productName: 'Amazi ya Inyange 1.5L', quantity: 120, unitCost: 450, lineTotal: 54000 },
-      ],
-      receivedByName: displayName,
-      receivedAt: new Date().toISOString(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    for (const pur of KIGALI_PURCHASES_SEED) {
+      const itemsWithTotals = pur.items.map((it) => ({
+        ...it,
+        lineTotal: roundRwf(it.quantity * it.unitCost),
+      }));
+      const total = itemsWithTotals.reduce((acc, it) => acc + it.lineTotal, 0);
+      const createdTs = Timestamp.fromDate(new Date(nowMs - pur.createdDaysAgo * MS_PER_DAY));
+      batch.set(doc(db, 'businesses', bizId, 'purchases', pur.id), {
+        id: pur.id,
+        businessId: bizId,
+        branchId: pur.branchId,
+        supplierId: pur.supplierId,
+        supplierName: pur.supplierName,
+        referenceNumber: pur.referenceNumber,
+        status: pur.status,
+        subtotal: total,
+        total,
+        items: itemsWithTotals,
+        receivedByName: pur.status === 'received' ? displayName : null,
+        receivedAt:
+          pur.receivedDaysAgo !== null
+            ? new Date(nowMs - pur.receivedDaysAgo * MS_PER_DAY).toISOString()
+            : null,
+        createdAt: createdTs,
+        updatedAt: createdTs,
+      });
+    }
 
     const customersSeed = [
       { id: 'cus_horizon', name: 'Horizon Hospitality Group', tin: '105441209', phone: '+250 788 400 912', email: 'procurement@horizon.rw', address: 'Kimihurura, Kigali' },
@@ -1037,7 +1142,7 @@ export const cloudApi = {
         ...c,
         businessId: bizId,
         isActive: true,
-        createdAt: serverTimestamp(),
+        createdAt: openingTs,
       });
     }
 
@@ -1050,7 +1155,7 @@ export const cloudApi = {
       amount: 49500,
       reference: 'KPR-000100',
       actorName: displayName,
-      createdAt: serverTimestamp(),
+      createdAt: Timestamp.fromDate(new Date(nowMs - 8 * MS_PER_DAY)),
     });
     batch.set(doc(db, 'businesses', bizId, 'customerLedger', 'cld_2'), {
       id: 'cld_2',
@@ -1062,7 +1167,7 @@ export const cloudApi = {
       reference: 'MOMO-REC-8812',
       paymentMethod: 'mtn_momo',
       actorName: displayName,
-      createdAt: serverTimestamp(),
+      createdAt: Timestamp.fromDate(new Date(nowMs - 3 * MS_PER_DAY)),
     });
 
     batch.set(doc(db, 'businesses', bizId, 'expenses', 'exp_1'), {
@@ -1101,9 +1206,9 @@ export const cloudApi = {
       cashierUserId: uid,
       cashierName: displayName,
       openingAmount: 50000,
-      cashSalesTotal: sale2Sealed.total,
+      cashSalesTotal: cashSalesTotalToday,
       cashExpensesTotal: 0,
-      expectedClosingAmount: 50000 + sale2Sealed.total,
+      expectedClosingAmount: 50000 + cashSalesTotalToday,
       actualClosingAmount: null,
       variance: null,
       status: 'open',
@@ -1114,73 +1219,43 @@ export const cloudApi = {
       updatedAt: serverTimestamp(),
     });
 
-    batch.set(doc(db, 'businesses', bizId, 'sales', sale1Id), {
-      id: sale1Id,
-      businessId: bizId,
-      branchId: branchHq,
-      branchName: 'Kigali Heights (HQ)',
-      customerId: 'cus_horizon',
-      customerName: 'Horizon Hospitality Group',
-      customerTin: '105441209',
-      cashierUserId: uid,
-      cashierName: displayName,
-      receiptNumber: sale1Sealed.receiptNumber,
-      status: 'paid',
-      subtotal: sale1Sealed.subtotal,
-      discountTotal: sale1Sealed.discountTotal,
-      taxTotal: sale1Sealed.taxTotal,
-      localLevyRate: sale1Sealed.localLevyRate ?? 0,
-      localLevyAmount: sale1Sealed.localLevyAmount ?? 0,
-      total: sale1Sealed.total,
-      cogsTotal: sale1Sealed.cogsTotal,
-      grossProfit: sale1Sealed.grossProfit,
-      amountPaid: sale1Sealed.total,
-      paymentMethod: 'mtn_momo',
-      paymentStatus: 'confirmed',
-      paymentReference: 'MOMO-261128-0041',
-      idempotencyKey: 'seed-sale-001',
-      items: sale1Sealed.items,
-      ebm: sale1Sealed.ebm,
-      voidReason: null,
-      voidedByName: null,
-      voidedAt: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'businesses', bizId, 'sales', sale2Id), {
-      id: sale2Id,
-      businessId: bizId,
-      branchId: branchHq,
-      branchName: 'Kigali Heights (HQ)',
-      customerId: null,
-      customerName: null,
-      customerTin: null,
-      cashierUserId: uid,
-      cashierName: displayName,
-      receiptNumber: sale2Sealed.receiptNumber,
-      status: 'paid',
-      subtotal: sale2Sealed.subtotal,
-      discountTotal: sale2Sealed.discountTotal,
-      taxTotal: sale2Sealed.taxTotal,
-      localLevyRate: sale2Sealed.localLevyRate ?? 0,
-      localLevyAmount: sale2Sealed.localLevyAmount ?? 0,
-      total: sale2Sealed.total,
-      cogsTotal: sale2Sealed.cogsTotal,
-      grossProfit: sale2Sealed.grossProfit,
-      amountPaid: sale2Sealed.total,
-      paymentMethod: 'cash',
-      paymentStatus: 'confirmed',
-      paymentReference: null,
-      idempotencyKey: 'seed-sale-002',
-      items: sale2Sealed.items,
-      ebm: sale2Sealed.ebm,
-      voidReason: null,
-      voidedByName: null,
-      voidedAt: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    for (const entry of sealedSales) {
+      const s = entry.seed;
+      const saleTs = Timestamp.fromDate(new Date(nowMs - s.daysAgo * MS_PER_DAY));
+      batch.set(doc(db, 'businesses', bizId, 'sales', s.id), {
+        id: s.id,
+        businessId: bizId,
+        branchId: s.branchId,
+        branchName: s.branchName,
+        customerId: s.customerId,
+        customerName: s.customerName,
+        customerTin: s.customerTin,
+        cashierUserId: uid,
+        cashierName: displayName,
+        receiptNumber: entry.sealed.receiptNumber,
+        status: 'paid',
+        subtotal: entry.sealed.subtotal,
+        discountTotal: entry.sealed.discountTotal,
+        taxTotal: entry.sealed.taxTotal,
+        localLevyRate: entry.sealed.localLevyRate ?? 0,
+        localLevyAmount: entry.sealed.localLevyAmount ?? 0,
+        total: entry.sealed.total,
+        cogsTotal: entry.sealed.cogsTotal,
+        grossProfit: entry.sealed.grossProfit,
+        amountPaid: entry.sealed.total,
+        paymentMethod: s.paymentMethod,
+        paymentStatus: 'confirmed',
+        paymentReference: s.paymentReference,
+        idempotencyKey: `seed-${s.id}`,
+        items: entry.sealed.items,
+        ebm: entry.sealed.ebm,
+        voidReason: null,
+        voidedByName: null,
+        voidedAt: null,
+        createdAt: saleTs,
+        updatedAt: saleTs,
+      });
+    }
 
     for (const auditItem of sealedAudit.sealedEntries) {
       batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
@@ -1219,7 +1294,7 @@ export const cloudApi = {
     if (!currentUser) throw new Error('Authentication required.');
     const uid = currentUser.uid;
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       const cached = await loadWorkspaceCache<WorkspaceBundle>(businessId, branchFilter);
       if (cached) {
         return overlayOfflineQueueOnBundle({
@@ -1290,6 +1365,10 @@ export const cloudApi = {
         expSnaps,
         sessSnaps,
         riskCaseSnaps,
+        batchSnaps,
+        alertSnaps,
+        transferSnaps,
+        returnSnaps,
       ] = await Promise.all([
         getDocs(query(collection(db, 'businesses', businessId, 'members'), limit(100))),
         getDocs(query(collection(db, 'businesses', businessId, 'branches'), limit(50))),
@@ -1300,7 +1379,7 @@ export const cloudApi = {
           query(
             collection(db, 'businesses', businessId, 'stockMovements'),
             orderBy('createdAt', 'desc'),
-            limit(150)
+            limit(250)
           )
         ),
         getDocs(query(collection(db, 'businesses', businessId, 'suppliers'), limit(100))),
@@ -1308,7 +1387,7 @@ export const cloudApi = {
           query(
             collection(db, 'businesses', businessId, 'purchases'),
             orderBy('createdAt', 'desc'),
-            limit(100)
+            limit(120)
           )
         ),
         getDocs(query(collection(db, 'businesses', businessId, 'customers'), limit(200))),
@@ -1323,7 +1402,7 @@ export const cloudApi = {
           query(
             collection(db, 'businesses', businessId, 'sales'),
             orderBy('createdAt', 'desc'),
-            limit(150)
+            limit(250)
           )
         ),
         getDocs(
@@ -1347,6 +1426,28 @@ export const cloudApi = {
             limit(200)
           )
         ),
+        getDocs(query(collection(db, 'businesses', businessId, 'inventoryBatches'), limit(300))),
+        getDocs(
+          query(
+            collection(db, 'businesses', businessId, 'inventoryAlerts'),
+            orderBy('updatedAt', 'desc'),
+            limit(250)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'businesses', businessId, 'stockTransfers'),
+            orderBy('createdAt', 'desc'),
+            limit(120)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'businesses', businessId, 'saleReturns'),
+            orderBy('createdAt', 'desc'),
+            limit(200)
+          )
+        ).catch(() => ({ docs: [] as never[] })),
       ]);
 
       const rawMembers = memberSnaps.docs.map((d) => d.data());
@@ -1434,11 +1535,20 @@ export const cloudApi = {
           isActive: Boolean(p.isActive),
           archivedAt: typeof p.archivedAt === 'string' ? p.archivedAt : null,
           updatedAt: toIso(p.updatedAt),
+          preferredSupplierId: typeof p.preferredSupplierId === 'string' ? p.preferredSupplierId : null,
+          leadTimeDays: typeof p.leadTimeDays === 'number' ? p.leadTimeDays : undefined,
+          safetyStockDays: typeof p.safetyStockDays === 'number' ? p.safetyStockDays : undefined,
+          targetCoverDays: typeof p.targetCoverDays === 'number' ? p.targetCoverDays : undefined,
+          moq: typeof p.moq === 'number' ? p.moq : undefined,
+          trackExpiry: typeof p.trackExpiry === 'boolean' ? p.trackExpiry : undefined,
+          fifoFefoPolicy: p.fifoFefoPolicy === 'fifo' || p.fifoFefoPolicy === 'fefo' ? p.fifoFefoPolicy : undefined,
         };
       });
 
-      const inventoryBalances = filterBranch(
-        balSnaps.docs.map((d) => {
+      const accessibleBranchIds = new Set(accessibleBranches.map((b) => b.id));
+
+      const allBranchBalances: InventoryBalance[] = balSnaps.docs
+        .map((d) => {
           const b = d.data();
           return {
             businessId,
@@ -1448,10 +1558,12 @@ export const cloudApi = {
             updatedAt: toIso(b.updatedAt),
           };
         })
-      );
+        .filter((item) => accessibleBranchIds.has(item.branchId));
 
-      const stockMovements = filterBranch(
-        movSnaps.docs.map((d) => {
+      const inventoryBalances = filterBranch(allBranchBalances);
+
+      const allBranchStockMovements: StockMovement[] = movSnaps.docs
+        .map((d) => {
           const m = d.data();
           return {
             id: d.id,
@@ -1471,7 +1583,9 @@ export const cloudApi = {
             createdAt: toIso(m.createdAt),
           } as StockMovement;
         })
-      );
+        .filter((item) => accessibleBranchIds.has(item.branchId));
+
+      const stockMovements = filterBranch(allBranchStockMovements);
 
       const suppliers: Supplier[] = supSnaps.docs.map((d) => {
         const s = d.data();
@@ -1484,11 +1598,16 @@ export const cloudApi = {
           email: String(s.email ?? ''),
           address: String(s.address ?? ''),
           isActive: Boolean(s.isActive),
+          leadTimeDays: typeof s.leadTimeDays === 'number' ? s.leadTimeDays : undefined,
+          reliabilityScore: typeof s.reliabilityScore === 'number' ? s.reliabilityScore : undefined,
+          qualityRating: typeof s.qualityRating === 'number' ? s.qualityRating : undefined,
+          moqDefault: typeof s.moqDefault === 'number' ? s.moqDefault : undefined,
+          paymentTerms: typeof s.paymentTerms === 'string' ? s.paymentTerms : undefined,
         };
       });
 
-      const purchases = filterBranch(
-        purSnaps.docs.map((d) => {
+      const allBranchPurchases: Purchase[] = purSnaps.docs
+        .map((d) => {
           const p = d.data();
           return {
             id: d.id,
@@ -1506,7 +1625,9 @@ export const cloudApi = {
             createdAt: toIso(p.createdAt),
           } as Purchase;
         })
-      );
+        .filter((item) => accessibleBranchIds.has(item.branchId));
+
+      const purchases = filterBranch(allBranchPurchases);
 
       const customers: Customer[] = cusSnaps.docs.map((d) => {
         const c = d.data();
@@ -1538,8 +1659,8 @@ export const cloudApi = {
         };
       });
 
-      const sales = filterBranch(
-        saleSnaps.docs.map((d) => {
+      const allBranchSales: Sale[] = saleSnaps.docs
+        .map((d) => {
           const s = d.data();
           return {
             id: d.id,
@@ -1574,7 +1695,9 @@ export const cloudApi = {
             createdAt: toIso(s.createdAt),
           } as Sale;
         })
-      );
+        .filter((item) => accessibleBranchIds.has(item.branchId));
+
+      const sales = filterBranch(allBranchSales);
 
       const expenses = filterBranch(
         expSnaps.docs.map((d) => {
@@ -1638,7 +1761,111 @@ export const cloudApi = {
         };
       });
 
-      const summary = computeSummary(sales, expenses, inventoryBalances, products, customerLedger);
+      const inventoryBatches: InventoryBatch[] = batchSnaps.docs
+        .map((d) => {
+          const b = d.data();
+          return {
+            id: d.id,
+            businessId,
+            branchId: String(b.branchId),
+            productId: String(b.productId),
+            batchNumber: String(b.batchNumber),
+            quantityReceived: Number(b.quantityReceived),
+            quantityRemaining: Number(b.quantityRemaining),
+            unitCost: Number(b.unitCost),
+            receivedAtIso: String(b.receivedAtIso),
+            expiryDateIso: typeof b.expiryDateIso === 'string' && b.expiryDateIso ? b.expiryDateIso : null,
+            supplierId: typeof b.supplierId === 'string' && b.supplierId ? b.supplierId : null,
+            sourcePurchaseId: typeof b.sourcePurchaseId === 'string' && b.sourcePurchaseId ? b.sourcePurchaseId : null,
+            status: (b.status as InventoryBatchStatus) ?? 'active',
+            notes: typeof b.notes === 'string' ? b.notes : '',
+          };
+        })
+        .filter((item) => accessibleBranchIds.has(item.branchId));
+
+      const inventoryAlerts: InventoryAlertRecord[] = alertSnaps.docs.map((d) => {
+        const a = d.data();
+        return {
+          id: d.id,
+          businessId,
+          alertKey: String(a.alertKey ?? d.id),
+          alertType: (a.alertType as InventoryAlertType) ?? 'low_stock',
+          priority: (a.priority as InventoryAlertPriority) ?? 'medium',
+          status: (a.status as InventoryAlertStatus) ?? 'open',
+          productId: typeof a.productId === 'string' ? a.productId : null,
+          branchId: typeof a.branchId === 'string' ? a.branchId : null,
+          title: String(a.title ?? ''),
+          summary: String(a.summary ?? ''),
+          metricValueRwf: Number(a.metricValueRwf ?? 0),
+          actionNotes: typeof a.actionNotes === 'string' ? a.actionNotes : '',
+          actorUserId: String(a.actorUserId ?? ''),
+          actorName: String(a.actorName ?? ''),
+          updatedAt: String(a.updatedAtIso ?? toIso(a.updatedAt)),
+        };
+      });
+
+      const stockTransfers: StockTransferRecord[] = transferSnaps.docs.map((d) => {
+        const tDoc = d.data();
+        return {
+          id: d.id,
+          businessId,
+          fromBranchId: String(tDoc.fromBranchId),
+          toBranchId: String(tDoc.toBranchId),
+          productId: String(tDoc.productId),
+          productName: String(tDoc.productName),
+          quantity: Number(tDoc.quantity),
+          estimatedTransferCostRwf: Number(tDoc.estimatedTransferCostRwf ?? 0),
+          netSavingsRwf: Number(tDoc.netSavingsRwf ?? 0),
+          status: tDoc.status,
+          reason: String(tDoc.reason ?? ''),
+          requestedByUid: String(tDoc.requestedByUid ?? ''),
+          requestedByName: String(tDoc.requestedByName ?? ''),
+          approvedByName: typeof tDoc.approvedByName === 'string' ? tDoc.approvedByName : null,
+          completedAtIso: typeof tDoc.completedAtIso === 'string' ? tDoc.completedAtIso : null,
+          createdAt: toIso(tDoc.createdAt),
+        };
+      });
+
+      const allBranchSaleReturns: SaleReturnRecord[] = returnSnaps.docs
+        .map((d) => {
+          const r = d.data();
+          return {
+            id: d.id,
+            businessId,
+            branchId: String(r.branchId),
+            saleId: String(r.saleId),
+            originalReceiptNumber: String(r.originalReceiptNumber),
+            creditNoteNumber: String(r.creditNoteNumber),
+            customerId: typeof r.customerId === 'string' ? r.customerId : null,
+            customerName: typeof r.customerName === 'string' ? r.customerName : null,
+            refundMethod: r.refundMethod as PaymentMethod,
+            refundSubtotal: Number(r.refundSubtotal ?? 0),
+            refundVat: Number(r.refundVat ?? 0),
+            refundLevy: Number(r.refundLevy ?? 0),
+            refundTotal: Number(r.refundTotal ?? 0),
+            refundCogs: Number(r.refundCogs ?? 0),
+            reason: String(r.reason ?? ''),
+            items: (r.items as SaleReturnItem[]) ?? [],
+            ebmSignature: String(r.ebmSignature ?? ''),
+            ebmInternalData: String(r.ebmInternalData ?? ''),
+            qrPayload: String(r.qrPayload ?? ''),
+            actorUserId: String(r.actorUserId ?? ''),
+            actorName: String(r.actorName ?? ''),
+            createdAt: toIso(r.createdAt),
+          };
+        })
+        .filter((item) => accessibleBranchIds.has(item.branchId));
+
+      const saleReturns = filterBranch(allBranchSaleReturns);
+
+      const summary = computeSummary(
+        sales,
+        expenses,
+        inventoryBalances,
+        products,
+        customerLedger,
+        saleReturns
+      );
 
       let ebmVault: EbmVaultSummary | null = null;
       if (hasPermission(user.role, 'manage_settings')) {
@@ -1672,15 +1899,23 @@ export const cloudApi = {
         categories,
         products,
         inventoryBalances,
+        allBranchBalances,
         stockMovements,
+        allBranchStockMovements,
         suppliers,
         purchases,
+        allBranchPurchases,
         customers,
         customerLedger,
         sales,
+        allBranchSales,
+        saleReturns,
         expenses,
         cashSessions,
         riskCases,
+        inventoryBatches,
+        inventoryAlerts,
+        stockTransfers,
         team,
         summary,
         ebmVault,
@@ -1712,6 +1947,7 @@ export const cloudApi = {
       customerId: string | null;
       paymentMethod: PaymentMethod;
       paymentReference: string | null;
+      splitPayments?: SplitPaymentAllocation[];
       discountTotal: number;
       localLevyRate?: number;
       idempotencyKey: string;
@@ -1731,7 +1967,46 @@ export const cloudApi = {
     const customer = payload.customerId
       ? workspace.customers.find((c) => c.id === payload.customerId) ?? null
       : null;
-    if (payload.paymentMethod === 'credit' && !customer) {
+
+    const ebmItems = payload.items.map((reqItem) => {
+      const qty = Number(reqItem.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('INVALID_QUANTITY');
+      const prod = workspace.products.find((p) => p.id === reqItem.productId && p.isActive);
+      if (!prod) throw new Error('PRODUCT_NOT_FOUND');
+      return {
+        productId: prod.id,
+        productName: prod.nameRw,
+        sku: prod.sku,
+        quantity: qty,
+        unitPrice: prod.sellingPrice,
+        unitCostSnapshot: prod.unitCost,
+        taxCategory: prod.taxCategory,
+      };
+    });
+
+    const levyRate = clampLocalLevyRate(payload.localLevyRate ?? workspace.business.localLevyRate);
+    const hasSplit = Array.isArray(payload.splitPayments) && payload.splitPayments.length > 0;
+    const previewTax = calculateCheckoutTaxSummary({
+      items: ebmItems.map((i) => ({
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        unitCostSnapshot: i.unitCostSnapshot,
+        taxCategory: i.taxCategory,
+      })),
+      discountTotal: payload.discountTotal,
+      taxMode: workspace.business.taxMode,
+      localLevyRate: levyRate,
+    });
+
+    const previewSplit = hasSplit
+      ? validateAndSummarizeSplitPayments({
+          allocations: payload.splitPayments!,
+          totalPayable: previewTax.totalPayable,
+          hasCustomer: Boolean(customer),
+        })
+      : null;
+
+    if (!hasSplit && payload.paymentMethod === 'credit' && !customer) {
       throw new Error('CUSTOMER_REQUIRED_FOR_CREDIT');
     }
 
@@ -1761,12 +2036,13 @@ export const cloudApi = {
         payload: {
           branchId: branch.id,
           customerId: payload.customerId,
-          paymentMethod: payload.paymentMethod,
-          paymentReference: payload.paymentReference,
+          paymentMethod: previewSplit ? previewSplit.primaryMethod : payload.paymentMethod,
+          paymentReference: previewSplit
+            ? previewSplit.compactReference
+            : payload.paymentReference,
+          ...(previewSplit ? { splitPayments: previewSplit.allocations } : {}),
           discountTotal: payload.discountTotal,
-          localLevyRate: clampLocalLevyRate(
-            payload.localLevyRate ?? workspace.business.localLevyRate
-          ),
+          localLevyRate: levyRate,
           idempotencyKey: payload.idempotencyKey,
           items: payload.items,
         },
@@ -1779,7 +2055,7 @@ export const cloudApi = {
       };
     };
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return queueSaleLocally();
     }
 
@@ -1804,27 +2080,11 @@ export const cloudApi = {
         };
       }
     } catch (err) {
-      if (isNetworkUnavailableError(err)) {
+      if (isNetworkUnavailableError(err, typeof navigator !== 'undefined' ? navigator.onLine : undefined)) {
         return queueSaleLocally();
       }
       handleFirestoreError(err, OperationType.LIST, `businesses/${bizId}/sales`);
     }
-
-    const ebmItems = payload.items.map((reqItem) => {
-      const qty = Number(reqItem.quantity);
-      if (!Number.isFinite(qty) || qty <= 0) throw new Error('INVALID_QUANTITY');
-      const prod = workspace.products.find((p) => p.id === reqItem.productId && p.isActive);
-      if (!prod) throw new Error('PRODUCT_NOT_FOUND');
-      return {
-        productId: prod.id,
-        productName: prod.nameRw,
-        sku: prod.sku,
-        quantity: qty,
-        unitPrice: prod.sellingPrice,
-        unitCostSnapshot: prod.unitCost,
-        taxCategory: prod.taxCategory,
-      };
-    });
 
     const openSessionQuery = query(
       collection(db, 'businesses', bizId, 'cashSessions'),
@@ -1832,8 +2092,16 @@ export const cloudApi = {
       where('status', '==', 'open'),
       limit(1)
     );
-    const openSessionSnaps = await getDocs(openSessionQuery);
-    const openSessionDocId = openSessionSnaps.empty ? null : openSessionSnaps.docs[0].id;
+    let openSessionDocId: string | null = null;
+    try {
+      const openSessionSnaps = await getDocs(openSessionQuery);
+      openSessionDocId = openSessionSnaps.empty ? null : openSessionSnaps.docs[0].id;
+    } catch (err) {
+      if (isNetworkUnavailableError(err, typeof navigator !== 'undefined' ? navigator.onLine : undefined)) {
+        return queueSaleLocally();
+      }
+      handleFirestoreError(err, OperationType.LIST, `businesses/${bizId}/cashSessions`);
+    }
 
     // Retry loop if concurrent counter or audit sequence changes mid-flight
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1869,12 +2137,36 @@ export const cloudApi = {
           receiptPrefix: String(liveBizData.receiptPrefix ?? workspace.business.receiptPrefix),
           receiptCounter: expectedCounter,
           taxMode: workspace.business.taxMode,
-          localLevyRate: clampLocalLevyRate(payload.localLevyRate ?? workspace.business.localLevyRate),
+          localLevyRate: levyRate,
           customerTin: customer?.tin || null,
           discountTotal: payload.discountTotal,
           role: user.role,
           items: ebmItems,
         });
+
+        const serverSplit = hasSplit
+          ? validateAndSummarizeSplitPayments({
+              allocations: payload.splitPayments!,
+              totalPayable: sealedEbm.total,
+              hasCustomer: Boolean(customer),
+            })
+          : null;
+        const effectiveMethod: PaymentMethod = serverSplit
+          ? serverSplit.primaryMethod
+          : payload.paymentMethod;
+        const effectiveRef = serverSplit
+          ? serverSplit.compactReference
+          : payload.paymentReference?.trim() || null;
+        const cashContribution = serverSplit
+          ? serverSplit.cashAppliedToDrawer
+          : payload.paymentMethod === 'cash'
+            ? sealedEbm.total
+            : 0;
+        const creditContribution = serverSplit
+          ? serverSplit.creditAmount
+          : payload.paymentMethod === 'credit'
+            ? sealedEbm.total
+            : 0;
 
         saleId = genId('sal');
         sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
@@ -1888,13 +2180,14 @@ export const cloudApi = {
               entityType: 'sale',
               entityId: saleId,
               severity: 'info',
-              summary: `Issued EBM receipt ${sealedEbm.receiptNumber} (${sealedEbm.total} RWF via ${payload.paymentMethod})`,
+              summary: `Issued EBM receipt ${sealedEbm.receiptNumber} (${sealedEbm.total} RWF via ${effectiveMethod})`,
               metadataSafe: {
                 receiptNumber: sealedEbm.receiptNumber,
                 totalRwf: sealedEbm.total,
                 taxRwf: sealedEbm.taxTotal,
                 localLevyRwf: sealedEbm.localLevyAmount ?? 0,
-                paymentMethod: payload.paymentMethod,
+                paymentMethod: effectiveMethod,
+                splitCount: serverSplit ? serverSplit.allocations.length : 1,
                 ebmSignature: sealedEbm.ebm.receiptSignature,
               },
             },
@@ -1926,7 +2219,7 @@ export const cloudApi = {
           const sessionRef = openSessionDocId
             ? doc(db, 'businesses', bizId, 'cashSessions', openSessionDocId)
             : null;
-          if (payload.paymentMethod === 'cash' && sessionRef) {
+          if (cashContribution > 0 && sessionRef) {
             const sessSnap = await tx.get(sessionRef);
             if (sessSnap.exists() && sessSnap.data().status === 'open') {
               txSessionData = sessSnap.data();
@@ -1972,7 +2265,7 @@ export const cloudApi = {
             });
           }
 
-          if (payload.paymentMethod === 'credit' && customer) {
+          if (creditContribution > 0 && customer) {
             const cldId = genId('cld');
             tx.set(doc(db, 'businesses', bizId, 'customerLedger', cldId), {
               id: cldId,
@@ -1980,7 +2273,7 @@ export const cloudApi = {
               customerId: customer.id,
               branchId: branch.id,
               entryType: 'credit_charge',
-              amount: sealedEbm.total,
+              amount: creditContribution,
               reference: sealedEbm.receiptNumber,
               paymentMethod: 'credit',
               actorName: user.displayName,
@@ -1988,8 +2281,8 @@ export const cloudApi = {
             });
           }
 
-          if (payload.paymentMethod === 'cash' && sessionRef && txSessionData) {
-            const nextCashSales = Number(txSessionData.cashSalesTotal ?? 0) + sealedEbm.total;
+          if (cashContribution > 0 && sessionRef && txSessionData) {
+            const nextCashSales = Number(txSessionData.cashSalesTotal ?? 0) + cashContribution;
             const opening = Number(txSessionData.openingAmount ?? 0);
             const cashExp = Number(txSessionData.cashExpensesTotal ?? 0);
             tx.update(sessionRef, {
@@ -1999,6 +2292,7 @@ export const cloudApi = {
             });
           }
 
+          const amountPaid = Math.max(0, roundRwf(sealedEbm.total - creditContribution));
           const saleDoc: Omit<Sale, 'createdAt'> = {
             id: saleId,
             businessId: bizId,
@@ -2010,7 +2304,7 @@ export const cloudApi = {
             cashierUserId: user.id,
             cashierName: user.displayName,
             receiptNumber: sealedEbm.receiptNumber,
-            status: payload.paymentMethod === 'credit' ? 'posted' : 'paid',
+            status: creditContribution > 0 ? 'posted' : 'paid',
             subtotal: sealedEbm.subtotal,
             discountTotal: sealedEbm.discountTotal,
             taxTotal: sealedEbm.taxTotal,
@@ -2019,13 +2313,16 @@ export const cloudApi = {
             total: sealedEbm.total,
             cogsTotal: sealedEbm.cogsTotal,
             grossProfit: sealedEbm.grossProfit,
-            amountPaid: payload.paymentMethod === 'credit' ? 0 : sealedEbm.total,
-            paymentMethod: payload.paymentMethod,
-            paymentStatus: payload.paymentMethod === 'credit' ? 'pending' : 'confirmed',
-            paymentReference: payload.paymentReference?.trim() || null,
+            amountPaid,
+            paymentMethod: effectiveMethod,
+            paymentStatus: creditContribution >= sealedEbm.total && sealedEbm.total > 0 ? 'pending' : 'confirmed',
+            paymentReference: effectiveRef,
             idempotencyKey: payload.idempotencyKey,
             items: sealedEbm.items,
-            ebm: sealedEbm.ebm,
+            ebm: {
+              ...sealedEbm.ebm,
+              ...(serverSplit ? { splitPayments: serverSplit.allocations } : {}),
+            },
             voidReason: null,
             voidedByName: null,
             voidedAt: null,
@@ -2080,7 +2377,7 @@ export const cloudApi = {
         if (err instanceof Error && err.message.startsWith('INSUFFICIENT_STOCK:')) {
           throw err;
         }
-        if (isNetworkUnavailableError(err)) {
+        if (isNetworkUnavailableError(err, typeof navigator !== 'undefined' ? navigator.onLine : undefined)) {
           return queueSaleLocally();
         }
         handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/sales`);
@@ -2223,6 +2520,243 @@ export const cloudApi = {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `businesses/${bizId}/sales/${saleId}`);
+    }
+  },
+
+  async processPartialReturn(
+    workspace: WorkspaceBundle,
+    payload: {
+      saleId: string;
+      requestedQuantities: Record<string, number>;
+      refundMethod: PaymentMethod;
+      reason: string;
+    }
+  ): Promise<SaleReturnRecord> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'void_sale')) {
+      throw new Error('FORBIDDEN: Only managers and owners can process item returns and EBM credit notes.');
+    }
+    const cleanReason = payload.reason.trim();
+    if (cleanReason.length < 3) {
+      throw new Error('RETURN_REASON_REQUIRED');
+    }
+
+    const sale = workspace.sales.find((s) => s.id === payload.saleId);
+    if (!sale) throw new Error('SALE_NOT_FOUND');
+
+    const existingReturns = workspace.saleReturns ?? [];
+    const calc = calculatePartialReturnSummary(sale, existingReturns, payload.requestedQuantities);
+    if (calc.refundTotal <= 0) {
+      throw new Error('RETURN_TOTAL_MUST_BE_POSITIVE');
+    }
+
+    const returnId = genId('ret');
+    const priorForSale = existingReturns.filter((r) => r.saleId === sale.id).length;
+    const creditNoteNumber = `CRN-${sale.receiptNumber}-${priorForSale + 1}`;
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: sale.branchId,
+          action: 'SALE_PARTIAL_RETURN',
+          entityType: 'saleReturn',
+          entityId: returnId,
+          severity: 'warning',
+          summary: `Issued EBM Credit Note ${creditNoteNumber} on ${sale.receiptNumber} (-${calc.refundTotal} RWF via ${payload.refundMethod}). Reason: ${cleanReason}`,
+          metadataSafe: {
+            creditNoteNumber,
+            originalReceiptNumber: sale.receiptNumber,
+            refundTotalRwf: calc.refundTotal,
+            refundVatRwf: calc.refundVat,
+            refundMethod: payload.refundMethod,
+            itemsReturned: calc.items.reduce((s, i) => s + i.quantity, 0),
+          },
+        },
+      ],
+    });
+
+    const ebmSignature = sealedAudit.lastHash.slice(0, 24).toUpperCase();
+    const ebmInternalData = `CRN-${sale.ebm.sdcId}-${returnId.slice(-8).toUpperCase()}`;
+    const qrPayload = `SMSRWANDA|CRN|${workspace.business.tin}|${creditNoteNumber}|${sale.receiptNumber}|-${calc.refundTotal}|${ebmSignature}`;
+
+    let openSessionDocId: string | null = null;
+    if (payload.refundMethod === 'cash') {
+      const openSessSnap = await getDocs(
+        query(
+          collection(db, 'businesses', bizId, 'cashSessions'),
+          where('branchId', '==', sale.branchId),
+          where('status', '==', 'open'),
+          limit(1)
+        )
+      );
+      openSessionDocId = openSessSnap.empty ? null : openSessSnap.docs[0].id;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const headRef = doc(db, 'businesses', bizId, 'auditHead', 'head');
+        const txHead = await tx.get(headRef);
+        const balReads = await Promise.all(
+          calc.items.map(async (item) => {
+            const balId = `${sale.branchId}__${item.productId}`;
+            const balRef = doc(db, 'businesses', bizId, 'inventoryBalances', balId);
+            const snap = await tx.get(balRef);
+            return { item, balId, balRef, snap };
+          })
+        );
+
+        let txSessData: Record<string, unknown> | null = null;
+        const sessionRef = openSessionDocId
+          ? doc(db, 'businesses', bizId, 'cashSessions', openSessionDocId)
+          : null;
+        if (sessionRef) {
+          const sessSnap = await tx.get(sessionRef);
+          if (sessSnap.exists() && sessSnap.data().status === 'open') {
+            txSessData = sessSnap.data();
+          }
+        }
+
+        for (const { item, balId, balRef, snap } of balReads) {
+          const prevQty = snap.exists() ? Number(snap.data().quantity ?? 0) : 0;
+          const nextQty = prevQty + item.quantity;
+          if (snap.exists()) {
+            tx.update(balRef, { quantity: nextQty, updatedAt: serverTimestamp() });
+          } else {
+            tx.set(balRef, {
+              id: balId,
+              businessId: bizId,
+              branchId: sale.branchId,
+              productId: item.productId,
+              quantity: nextQty,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const movId = genId('mov');
+          tx.set(doc(db, 'businesses', bizId, 'stockMovements', movId), {
+            id: movId,
+            businessId: bizId,
+            branchId: sale.branchId,
+            productId: item.productId,
+            productName: item.productName,
+            movementType: 'sale_return',
+            quantityDelta: item.quantity,
+            balanceAfter: nextQty,
+            unitCostSnapshot: item.unitCostSnapshot,
+            sourceType: 'void',
+            sourceId: sale.id,
+            reason: `Return ${creditNoteNumber}: ${cleanReason}`,
+            actorUserId: user.id,
+            actorName: user.displayName,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (payload.refundMethod === 'cash' && sessionRef && txSessData) {
+          const nextCashExp = Number(txSessData.cashExpensesTotal ?? 0) + calc.refundTotal;
+          const opening = Number(txSessData.openingAmount ?? 0);
+          const cashSales = Number(txSessData.cashSalesTotal ?? 0);
+          tx.update(sessionRef, {
+            cashExpensesTotal: nextCashExp,
+            expectedClosingAmount: opening + cashSales - nextCashExp,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (payload.refundMethod === 'credit' && sale.customerId) {
+          const cldId = genId('cld');
+          tx.set(doc(db, 'businesses', bizId, 'customerLedger', cldId), {
+            id: cldId,
+            businessId: bizId,
+            customerId: sale.customerId,
+            branchId: sale.branchId,
+            entryType: 'repayment',
+            amount: calc.refundTotal,
+            reference: creditNoteNumber,
+            paymentMethod: 'credit',
+            actorName: user.displayName,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(doc(db, 'businesses', bizId, 'saleReturns', returnId), {
+          id: returnId,
+          businessId: bizId,
+          branchId: sale.branchId,
+          saleId: sale.id,
+          originalReceiptNumber: sale.receiptNumber,
+          creditNoteNumber,
+          customerId: sale.customerId ?? null,
+          customerName: sale.customerName ?? null,
+          refundMethod: payload.refundMethod,
+          refundSubtotal: calc.refundSubtotal,
+          refundVat: calc.refundVat,
+          refundLevy: calc.refundLevy,
+          refundTotal: calc.refundTotal,
+          refundCogs: calc.refundCogs,
+          reason: cleanReason,
+          items: calc.items,
+          ebmSignature,
+          ebmInternalData,
+          qrPayload,
+          actorUserId: user.id,
+          actorName: user.displayName,
+          createdAt: serverTimestamp(),
+        });
+
+        const auditItem = sealedAudit.sealedEntries[0];
+        tx.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+          ...auditItem,
+          actorName: user.displayName,
+          actorRole: user.role,
+          createdAt: serverTimestamp(),
+        });
+        if (txHead.exists()) {
+          tx.update(headRef, {
+            lastSequence: sealedAudit.lastSequence,
+            lastHash: sealedAudit.lastHash,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      markCloudSyncedNow();
+      return {
+        id: returnId,
+        businessId: bizId,
+        branchId: sale.branchId,
+        saleId: sale.id,
+        originalReceiptNumber: sale.receiptNumber,
+        creditNoteNumber,
+        customerId: sale.customerId ?? null,
+        customerName: sale.customerName ?? null,
+        refundMethod: payload.refundMethod,
+        refundSubtotal: calc.refundSubtotal,
+        refundVat: calc.refundVat,
+        refundLevy: calc.refundLevy,
+        refundTotal: calc.refundTotal,
+        refundCogs: calc.refundCogs,
+        reason: cleanReason,
+        items: calc.items,
+        ebmSignature,
+        ebmInternalData,
+        qrPayload,
+        actorUserId: user.id,
+        actorName: user.displayName,
+        createdAt: nowIso,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/saleReturns/${returnId}`);
     }
   },
 
@@ -2417,6 +2951,11 @@ export const cloudApi = {
       unitCost: number;
       sellingPrice: number;
       reorderLevel: number;
+      leadTimeDays?: number;
+      safetyStockDays?: number;
+      moq?: number;
+      trackExpiry?: boolean;
+      fifoFefoPolicy?: 'fifo' | 'fefo';
     }
   ): Promise<void> {
     const bizId = workspace.business.id;
@@ -2463,15 +3002,32 @@ export const cloudApi = {
       ],
     });
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', bizId, 'products', product.id), {
+    const updateFields: Record<string, unknown> = {
       name: cleanName,
       nameRw: cleanNameRw,
       unitCost: nextCost,
       sellingPrice: nextPrice,
       reorderLevel: nextReorder,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (typeof payload.leadTimeDays === 'number') {
+      updateFields.leadTimeDays = Math.max(0, Math.min(365, Math.round(payload.leadTimeDays)));
+    }
+    if (typeof payload.safetyStockDays === 'number') {
+      updateFields.safetyStockDays = Math.max(0, Math.min(365, Math.round(payload.safetyStockDays)));
+    }
+    if (typeof payload.moq === 'number') {
+      updateFields.moq = Math.max(1, Math.min(100000, Math.round(payload.moq)));
+    }
+    if (typeof payload.trackExpiry === 'boolean') {
+      updateFields.trackExpiry = payload.trackExpiry;
+    }
+    if (payload.fifoFefoPolicy === 'fifo' || payload.fifoFefoPolicy === 'fefo') {
+      updateFields.fifoFefoPolicy = payload.fifoFefoPolicy;
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'businesses', bizId, 'products', product.id), updateFields);
     const auditItem = sealedAudit.sealedEntries[0];
     batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
       ...auditItem,
@@ -2671,7 +3227,18 @@ export const cloudApi = {
 
   async createSupplier(
     workspace: WorkspaceBundle,
-    payload: { name: string; tin: string; phone: string; email: string; address: string }
+    payload: {
+      name: string;
+      tin: string;
+      phone: string;
+      email: string;
+      address: string;
+      leadTimeDays?: number;
+      reliabilityScore?: number;
+      qualityRating?: number;
+      moqDefault?: number;
+      paymentTerms?: string;
+    }
   ): Promise<void> {
     const bizId = workspace.business.id;
     const user = workspace.user;
@@ -2714,6 +3281,11 @@ export const cloudApi = {
       email: payload.email.trim().slice(0, 200),
       address: payload.address.trim().slice(0, 240),
       isActive: true,
+      leadTimeDays: Math.max(0, Math.min(365, Math.round(payload.leadTimeDays ?? 3))),
+      reliabilityScore: Math.max(0, Math.min(100, Math.round(payload.reliabilityScore ?? 88))),
+      qualityRating: Math.max(1, Math.min(5, Number((payload.qualityRating ?? 4.5).toFixed(1)))),
+      moqDefault: Math.max(1, Math.min(100000, Math.round(payload.moqDefault ?? 1))),
+      paymentTerms: (payload.paymentTerms ?? 'Cash / MoMo').trim().slice(0, 120),
       createdAt: serverTimestamp(),
     });
     const auditItem = sealedAudit.sealedEntries[0];
@@ -2743,7 +3315,13 @@ export const cloudApi = {
       supplierId: string;
       referenceNumber: string;
       status: 'draft' | 'received';
-      items: Array<{ productId: string; quantity: number; unitCost: number }>;
+      items: Array<{
+        productId: string;
+        quantity: number;
+        unitCost: number;
+        batchNumber?: string;
+        expiryDateIso?: string | null;
+      }>;
     }
   ): Promise<void> {
     const bizId = workspace.business.id;
@@ -2801,11 +3379,11 @@ export const cloudApi = {
         const balReads =
           payload.status === 'received'
             ? await Promise.all(
-                items.map(async (item) => {
+                items.map(async (item, idx) => {
                   const balId = `${payload.branchId}__${item.productId}`;
                   const balRef = doc(db, 'businesses', bizId, 'inventoryBalances', balId);
                   const snap = await tx.get(balRef);
-                  return { item, balId, balRef, snap };
+                  return { item, raw: payload.items[idx], balId, balRef, snap };
                 })
               )
             : [];
@@ -2827,7 +3405,8 @@ export const cloudApi = {
           updatedAt: serverTimestamp(),
         });
 
-        for (const { item, balId, balRef, snap } of balReads) {
+        const receivedIso = new Date().toISOString();
+        for (const { item, raw, balId, balRef, snap } of balReads) {
           const prevQty = snap.exists() ? Number(snap.data().quantity ?? 0) : 0;
           const nextQty = prevQty + item.quantity;
           if (snap.exists()) {
@@ -2861,6 +3440,28 @@ export const cloudApi = {
             actorName: user.displayName,
             createdAt: serverTimestamp(),
           });
+
+          if ((raw?.batchNumber && raw.batchNumber.trim()) || raw?.expiryDateIso) {
+            const batchId = genId('bat');
+            tx.set(doc(db, 'businesses', bizId, 'inventoryBatches', batchId), {
+              id: batchId,
+              businessId: bizId,
+              branchId: payload.branchId,
+              productId: item.productId,
+              batchNumber: (raw.batchNumber?.trim() || `${refNum}-${item.productId.slice(-4)}`).slice(0, 80),
+              quantityReceived: item.quantity,
+              quantityRemaining: item.quantity,
+              unitCost: item.unitCost,
+              receivedAtIso: receivedIso,
+              expiryDateIso: raw.expiryDateIso ? raw.expiryDateIso.slice(0, 64) : null,
+              supplierId: supplier.id,
+              sourcePurchaseId: purchaseId,
+              status: 'active',
+              notes: `Received via ${refNum}`,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         const auditItem = sealedAudit.sealedEntries[0];
@@ -4240,5 +4841,549 @@ export const cloudApi = {
       },
     });
     return res.plan;
+  },
+
+  async createInventoryBatch(
+    workspace: WorkspaceBundle,
+    payload: {
+      branchId: string;
+      productId: string;
+      batchNumber: string;
+      quantity: number;
+      unitCost: number;
+      expiryDateIso: string | null;
+      supplierId?: string | null;
+      notes?: string;
+    }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'adjust_stock') && !hasPermission(user.role, 'receive_purchase')) {
+      throw new Error('FORBIDDEN: Role cannot register inventory batches.');
+    }
+    const product = workspace.products.find((p) => p.id === payload.productId);
+    if (!product) throw new Error('PRODUCT_NOT_FOUND');
+
+    const batchId = genId('bat');
+    const cleanBatchNum = payload.batchNumber.trim().slice(0, 80);
+    if (!cleanBatchNum) throw new Error('BATCH_NUMBER_REQUIRED');
+    const qty = Math.max(1, Math.round(payload.quantity));
+    const cost = Math.max(0, roundRwf(payload.unitCost));
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: payload.branchId,
+          action: 'INVENTORY_BATCH_CREATED',
+          entityType: 'inventory_batch',
+          entityId: batchId,
+          severity: 'info',
+          summary: `Registered batch ${cleanBatchNum} for ${product.nameRw} (${qty} units, exp: ${payload.expiryDateIso || 'none'})`,
+          metadataSafe: {
+            productId: product.id,
+            batchNumber: cleanBatchNum,
+            quantity: qty,
+            expiryDateIso: payload.expiryDateIso || null,
+          },
+        },
+      ],
+    });
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'businesses', bizId, 'inventoryBatches', batchId), {
+      id: batchId,
+      businessId: bizId,
+      branchId: payload.branchId,
+      productId: product.id,
+      batchNumber: cleanBatchNum,
+      quantityReceived: qty,
+      quantityRemaining: qty,
+      unitCost: cost,
+      receivedAtIso: new Date().toISOString(),
+      expiryDateIso: payload.expiryDateIso ? payload.expiryDateIso.slice(0, 64) : null,
+      supplierId: payload.supplierId || null,
+      sourcePurchaseId: null,
+      status: 'active',
+      notes: (payload.notes ?? '').trim().slice(0, 240),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/inventoryBatches/${batchId}`);
+    }
+  },
+
+  async disposeInventoryBatch(
+    workspace: WorkspaceBundle,
+    batchId: string,
+    reason: string
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'adjust_stock')) {
+      throw new Error('FORBIDDEN: Role cannot dispose inventory batches.');
+    }
+    const target = workspace.inventoryBatches.find((b) => b.id === batchId);
+    if (!target) throw new Error('BATCH_NOT_FOUND');
+    const product = workspace.products.find((p) => p.id === target.productId);
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const cleanReason = (reason.trim() || `Batch ${target.batchNumber} expired/disposed`).slice(0, 220);
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: target.branchId,
+          action: 'INVENTORY_BATCH_DISPOSED',
+          entityType: 'inventory_batch',
+          entityId: target.id,
+          severity: 'warning',
+          summary: `Disposed batch ${target.batchNumber} (${target.quantityRemaining} units): ${cleanReason}`,
+          metadataSafe: {
+            batchNumber: target.batchNumber,
+            productId: target.productId,
+            quantityDisposed: target.quantityRemaining,
+          },
+        },
+      ],
+    });
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const batchRef = doc(db, 'businesses', bizId, 'inventoryBatches', target.id);
+        const balId = `${target.branchId}__${target.productId}`;
+        const balRef = doc(db, 'businesses', bizId, 'inventoryBalances', balId);
+        const headRef = doc(db, 'businesses', bizId, 'auditHead', 'head');
+
+        const [txBatch, txBal, txHead] = await Promise.all([
+          tx.get(batchRef),
+          tx.get(balRef),
+          tx.get(headRef),
+        ]);
+        if (!txBatch.exists()) throw new Error('BATCH_NOT_FOUND');
+        const rem = Number(txBatch.data().quantityRemaining ?? 0);
+        const curBal = txBal.exists() ? Number(txBal.data().quantity ?? 0) : 0;
+        const deduct = Math.min(curBal, rem);
+        const nextBal = Math.max(0, curBal - deduct);
+
+        tx.update(batchRef, {
+          quantityRemaining: 0,
+          status: 'disposed',
+          notes: cleanReason,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (deduct > 0) {
+          if (txBal.exists()) {
+            tx.update(balRef, { quantity: nextBal, updatedAt: serverTimestamp() });
+          }
+          const movId = genId('mov');
+          tx.set(doc(db, 'businesses', bizId, 'stockMovements', movId), {
+            id: movId,
+            businessId: bizId,
+            branchId: target.branchId,
+            productId: target.productId,
+            productName: product?.nameRw ?? target.productId,
+            movementType: 'damage',
+            quantityDelta: -deduct,
+            balanceAfter: nextBal,
+            unitCostSnapshot: target.unitCost,
+            sourceType: 'adjustment',
+            sourceId: target.id,
+            reason: cleanReason,
+            actorUserId: user.id,
+            actorName: user.displayName,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        const auditItem = sealedAudit.sealedEntries[0];
+        tx.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+          ...auditItem,
+          actorName: user.displayName,
+          actorRole: user.role,
+          createdAt: serverTimestamp(),
+        });
+        if (txHead.exists()) {
+          tx.update(headRef, {
+            lastSequence: sealedAudit.lastSequence,
+            lastHash: sealedAudit.lastHash,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `businesses/${bizId}/inventoryBatches/${batchId}`);
+    }
+  },
+
+  async upsertInventoryAlertState(
+    workspace: WorkspaceBundle,
+    payload: {
+      alertKey: string;
+      alertType: InventoryAlertType;
+      priority: InventoryAlertPriority;
+      status: InventoryAlertStatus;
+      productId: string | null;
+      branchId: string | null;
+      title: string;
+      summary: string;
+      metricValueRwf: number;
+      actionNotes?: string;
+    }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (
+      !hasPermission(user.role, 'manage_risks') &&
+      !hasPermission(user.role, 'adjust_stock')
+    ) {
+      throw new Error('FORBIDDEN: Role cannot update inventory alert status.');
+    }
+
+    const cleanKey = payload.alertKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+    const alertId = `ia_${cleanKey}`;
+    const alertRef = doc(db, 'businesses', bizId, 'inventoryAlerts', alertId);
+    const existingSnap = await getDoc(alertRef);
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: payload.branchId,
+          action: 'INVENTORY_ALERT_UPDATED',
+          entityType: 'inventory_alert',
+          entityId: alertId,
+          severity: payload.priority === 'critical' ? 'warning' : 'info',
+          summary: `Alert "${payload.title.slice(0, 90)}" marked ${payload.status}`,
+          metadataSafe: {
+            alertKey: payload.alertKey.slice(0, 80),
+            alertType: payload.alertType,
+            status: payload.status,
+          },
+        },
+      ],
+    });
+
+    const updatedAtIso = new Date().toISOString();
+    const batch = writeBatch(db);
+    if (existingSnap.exists()) {
+      batch.update(alertRef, {
+        alertType: payload.alertType,
+        priority: payload.priority,
+        status: payload.status,
+        productId: payload.productId,
+        branchId: payload.branchId,
+        title: payload.title.slice(0, 200),
+        summary: payload.summary.slice(0, 500),
+        metricValueRwf: Math.max(0, roundRwf(payload.metricValueRwf)),
+        actionNotes: (payload.actionNotes ?? '').slice(0, 1000),
+        actorUserId: user.id,
+        actorName: user.displayName.slice(0, 120),
+        updatedAtIso,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(alertRef, {
+        id: alertId,
+        businessId: bizId,
+        alertKey: payload.alertKey.slice(0, 128),
+        alertType: payload.alertType,
+        priority: payload.priority,
+        status: payload.status,
+        productId: payload.productId,
+        branchId: payload.branchId,
+        title: payload.title.slice(0, 200),
+        summary: payload.summary.slice(0, 500),
+        metricValueRwf: Math.max(0, roundRwf(payload.metricValueRwf)),
+        actionNotes: (payload.actionNotes ?? '').slice(0, 1000),
+        actorUserId: user.id,
+        actorName: user.displayName.slice(0, 120),
+        updatedAtIso,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const auditItem = sealedAudit.sealedEntries[0];
+    batch.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+      ...auditItem,
+      actorName: user.displayName,
+      actorRole: user.role,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'businesses', bizId, 'auditHead', 'head'), {
+      lastSequence: sealedAudit.lastSequence,
+      lastHash: sealedAudit.lastHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/inventoryAlerts/${alertId}`);
+    }
+  },
+
+  async executeApprovedBranchTransfer(
+    workspace: WorkspaceBundle,
+    payload: {
+      fromBranchId: string;
+      toBranchId: string;
+      productId: string;
+      quantity: number;
+      estimatedTransferCostRwf: number;
+      netSavingsRwf: number;
+      reason: string;
+    }
+  ): Promise<void> {
+    const bizId = workspace.business.id;
+    const user = workspace.user;
+    if (!hasPermission(user.role, 'adjust_stock')) {
+      throw new Error('FORBIDDEN: Role cannot approve inter-branch stock transfers.');
+    }
+    if (payload.fromBranchId === payload.toBranchId) {
+      throw new Error('INVALID_TRANSFER_BRANCHES');
+    }
+    const product = workspace.products.find((p) => p.id === payload.productId);
+    if (!product) throw new Error('PRODUCT_NOT_FOUND');
+
+    const qty = Math.max(1, Math.round(payload.quantity));
+    const transferId = genId('trf');
+    const cleanReason = (payload.reason.trim() || 'AI multi-warehouse stock rebalancing').slice(0, 220);
+
+    const headSnap = await getDoc(doc(db, 'businesses', bizId, 'auditHead', 'head'));
+    const lastSeq = headSnap.exists() ? Number(headSnap.data().lastSequence ?? 0) : 0;
+    const lastHash = headSnap.exists() ? String(headSnap.data().lastHash ?? GENESIS_HASH) : GENESIS_HASH;
+
+    const sealedAudit = await callServerCrypto<SealedAuditResponse>('/api/crypto/seal-audit', {
+      initialSequence: lastSeq,
+      initialPreviousHash: lastHash,
+      entries: [
+        {
+          businessId: bizId,
+          branchId: payload.fromBranchId,
+          action: 'BRANCH_STOCK_TRANSFERRED',
+          entityType: 'stock_transfer',
+          entityId: transferId,
+          severity: 'info',
+          summary: `Transferred ${qty} ${product.unit} of ${product.nameRw} from ${payload.fromBranchId} to ${payload.toBranchId}`,
+          metadataSafe: {
+            productId: product.id,
+            fromBranchId: payload.fromBranchId,
+            toBranchId: payload.toBranchId,
+            quantity: qty,
+            netSavingsRwf: roundRwf(payload.netSavingsRwf),
+          },
+        },
+      ],
+    });
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const fromBalId = `${payload.fromBranchId}__${product.id}`;
+        const toBalId = `${payload.toBranchId}__${product.id}`;
+        const fromRef = doc(db, 'businesses', bizId, 'inventoryBalances', fromBalId);
+        const toRef = doc(db, 'businesses', bizId, 'inventoryBalances', toBalId);
+        const headRef = doc(db, 'businesses', bizId, 'auditHead', 'head');
+
+        const [fromSnap, toSnap, txHead] = await Promise.all([
+          tx.get(fromRef),
+          tx.get(toRef),
+          tx.get(headRef),
+        ]);
+
+        const fromQty = fromSnap.exists() ? Number(fromSnap.data().quantity ?? 0) : 0;
+        if (fromQty < qty) {
+          throw new Error(`INSUFFICIENT_SOURCE_STOCK:${fromQty}`);
+        }
+        const nextFromQty = fromQty - qty;
+        const toQty = toSnap.exists() ? Number(toSnap.data().quantity ?? 0) : 0;
+        const nextToQty = toQty + qty;
+
+        tx.update(fromRef, { quantity: nextFromQty, updatedAt: serverTimestamp() });
+        if (toSnap.exists()) {
+          tx.update(toRef, { quantity: nextToQty, updatedAt: serverTimestamp() });
+        } else {
+          tx.set(toRef, {
+            id: toBalId,
+            businessId: bizId,
+            branchId: payload.toBranchId,
+            productId: product.id,
+            quantity: nextToQty,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const movOutId = genId('mov');
+        tx.set(doc(db, 'businesses', bizId, 'stockMovements', movOutId), {
+          id: movOutId,
+          businessId: bizId,
+          branchId: payload.fromBranchId,
+          productId: product.id,
+          productName: product.nameRw,
+          movementType: 'transfer_out',
+          quantityDelta: -qty,
+          balanceAfter: nextFromQty,
+          unitCostSnapshot: product.unitCost,
+          sourceType: 'transfer',
+          sourceId: transferId,
+          reason: cleanReason,
+          actorUserId: user.id,
+          actorName: user.displayName,
+          createdAt: serverTimestamp(),
+        });
+
+        const movInId = genId('mov');
+        tx.set(doc(db, 'businesses', bizId, 'stockMovements', movInId), {
+          id: movInId,
+          businessId: bizId,
+          branchId: payload.toBranchId,
+          productId: product.id,
+          productName: product.nameRw,
+          movementType: 'transfer_in',
+          quantityDelta: qty,
+          balanceAfter: nextToQty,
+          unitCostSnapshot: product.unitCost,
+          sourceType: 'transfer',
+          sourceId: transferId,
+          reason: cleanReason,
+          actorUserId: user.id,
+          actorName: user.displayName,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'businesses', bizId, 'stockTransfers', transferId), {
+          id: transferId,
+          businessId: bizId,
+          fromBranchId: payload.fromBranchId,
+          toBranchId: payload.toBranchId,
+          productId: product.id,
+          productName: product.nameRw,
+          quantity: qty,
+          estimatedTransferCostRwf: Math.max(0, roundRwf(payload.estimatedTransferCostRwf)),
+          netSavingsRwf: roundRwf(payload.netSavingsRwf),
+          status: 'completed',
+          reason: cleanReason,
+          requestedByUid: user.id,
+          requestedByName: user.displayName,
+          approvedByName: user.displayName,
+          completedAtIso: new Date().toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const auditItem = sealedAudit.sealedEntries[0];
+        tx.set(doc(db, 'businesses', bizId, 'auditLogs', auditItem.id), {
+          ...auditItem,
+          actorName: user.displayName,
+          actorRole: user.role,
+          createdAt: serverTimestamp(),
+        });
+        if (txHead.exists()) {
+          tx.update(headRef, {
+            lastSequence: sealedAudit.lastSequence,
+            lastHash: sealedAudit.lastHash,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('INSUFFICIENT_SOURCE_STOCK:')) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `businesses/${bizId}/stockTransfers/${transferId}`);
+    }
+  },
+
+  async createDraftPurchaseOrderFromAi(
+    workspace: WorkspaceBundle,
+    payload: {
+      branchId: string;
+      supplierId: string;
+      items: Array<{ productId: string; quantity: number; unitCost: number }>;
+    }
+  ): Promise<void> {
+    // Strictly creates a DRAFT purchase order requiring human verification/receipt in PurchasesView
+    return cloudApi.createPurchase(workspace, {
+      branchId: payload.branchId,
+      supplierId: payload.supplierId,
+      referenceNumber: `AI-PO-${Date.now().toString().slice(-6)}`,
+      status: 'draft',
+      items: payload.items,
+    });
+  },
+
+  async askInventoryAiAssistant(
+    workspace: WorkspaceBundle,
+    payload: {
+      lang: Language;
+      question: string;
+      branchScopeLabel: string;
+      inventoryDigest: Record<string, unknown>;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    }
+  ): Promise<{
+    answer: string;
+    highlights: string[];
+    recommendedActions: string[];
+    suggestedSection: string;
+    dataCaveat: string;
+    model: string;
+  }> {
+    if (!hasPermission(workspace.user.role, 'use_ai_assistant')) {
+      throw new Error('FORBIDDEN: Role cannot access AI inventory assistant.');
+    }
+    const res = await callServerCrypto<{
+      reply: {
+        answer: string;
+        highlights: string[];
+        recommendedActions: string[];
+        suggestedSection: string;
+        dataCaveat: string;
+        model: string;
+      };
+    }>('/api/ai/inventory-assistant', {
+      lang: payload.lang,
+      question: payload.question,
+      businessName: workspace.business.name,
+      branchScopeLabel: payload.branchScopeLabel,
+      inventoryDigest: payload.inventoryDigest,
+      history: payload.history ?? [],
+    });
+    return res.reply;
   },
 };
